@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
-    "wrangler": "4.123.0"
+    "wrangler": "4.172.1"
   }
 }
