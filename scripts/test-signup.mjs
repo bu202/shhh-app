@@ -12,6 +12,7 @@ import assert from "node:assert";
 import worker, {
   createAccountWithPolicy, findUser, newSession, requiredPolicyKinds, REQUIRED_POLICY_EVENTS,
   makeSignupState, takeSignupState, stateTombstone,
+  checkAuthResult, AUTH_RESULT_FIELDS, AUTH_RESULT_PENDING, AUTH_FAIL,
 } from "../worker/index.js";
 import { POLICY_BUNDLE } from "../worker/policies.js";
 import { TURNSTILE_ACTION, providerPossible } from "../worker/index.js";
@@ -1073,10 +1074,72 @@ function failOn(db, needle) {
   assert.ok(all.includes("fat-1"), t("T91-c: 회원 식별 번호가 저장되지 않았다 — 위 단언이 헛돌았다"));
 }
 
+// ══ PWA4-B1. 로그인 완료 심사관의 결과 계약(2026-12-09 · PWA-4 묶음 1 · 설계서 §4-3) ══════════════
+// 두 창구(/exchange · /cb)가 쓰기 전에 지나는 `checkAuthResult` 를 합성 입력으로 잰다.
+// 실제 왕복(위 T 묶음 전부)도 그 검사를 지나므로, 결과에서 값이 빠지면 거기서도 실패한다.
+{
+  const ready = () => ({ kind: "ready", uid: 1, gen: 0, back: ORIGIN + "/", nonce: "n1",
+                         signedUp: false, resumeTicket: null });
+  assert.doesNotThrow(() => checkAuthResult(ready()), t("PWA4-B1-a: 정상 결과가 거절됐다"));
+  // 약속한 칸 = 설계 목록 − 차이 표(묶음이 배정된 값).
+  for (const k of AUTH_RESULT_FIELDS.filter((k) => !Object.hasOwn(AUTH_RESULT_PENDING, k))) {
+    const r = ready(); delete r[k];
+    assert.throws(() => checkAuthResult(r), t(`PWA4-B1-b: 칸 ${k} 가 빠졌는데 통과했다`));
+  }
+  // 차이 표에 적힌 값을 미리 채우거나 모르는 칸을 더해도 실패다 — 차이 표를 고치지 않고 목록을 바꾸지 못한다.
+  for (const k of [...Object.keys(AUTH_RESULT_PENDING), "extra"])
+    assert.throws(() => checkAuthResult({ ...ready(), [k]: null }), t(`PWA4-B1-c: 칸 ${k} 가 더해졌는데 통과했다`));
+  // 완성된 응답 · 평범하지 않은 객체는 거절한다 — 칸이 다 맞아도.
+  class NotPlain {}
+  assert.throws(() => checkAuthResult(new Response(null)), t("PWA4-B1-d: 응답을 돌려줬는데 통과했다"));
+  assert.throws(() => checkAuthResult(Object.assign(new NotPlain(), ready())),
+    t("PWA4-B1-d: 평범한 객체가 아닌데 통과했다"));
+  assert.throws(() => checkAuthResult({ ...ready(), kind: "nope" }), t("PWA4-B1-e: 모르는 판정이 통과했다"));
+  // 숨은 칸 · 심벌 칸 · 읽을 때 계산되는 칸도 「더한 칸」이다(2026-12-09 Codex 검토 · 중요).
+  { const r = ready(); r[Symbol("x")] = 1;
+    assert.throws(() => checkAuthResult(r), t("PWA4-B1-c: 심벌 칸이 더해졌는데 통과했다")); }
+  { const r = ready(); Object.defineProperty(r, "extra", { value: 1, enumerable: false });
+    assert.throws(() => checkAuthResult(r), t("PWA4-B1-c: 숨은 칸이 더해졌는데 통과했다")); }
+  { const r = ready(); delete r.uid; Object.defineProperty(r, "uid", { get: () => 1, enumerable: true });
+    assert.throws(() => checkAuthResult(r), t("PWA4-B1-c: 읽을 때 계산되는 칸이 통과했다")); }
+  // 판정마다 그 판정이 쓰는 값이 실제로 차 있어야 한다.
+  for (const [k, v] of [["uid", null], ["nonce", null], ["signedUp", null], ["back", null], ["back", ""],
+                        ["gen", "0"], ["gen", NaN]])
+    assert.throws(() => checkAuthResult({ ...ready(), [k]: v }), t(`PWA4-B1-f: 발급 직전인데 ${k} 가 비었다`));
+  assert.throws(() => checkAuthResult({ ...ready(), kind: "suspended", uid: null }),
+    t("PWA4-B1-f: 정지 판정에 재개 표가 없다"));
+  assert.throws(() => checkAuthResult({ ...ready(), kind: "suspended", resumeTicket: "" }),
+    t("PWA4-B1-f: 정지 판정의 재개 표가 비었다"));
+  assert.doesNotThrow(() => checkAuthResult({ ...ready(), kind: "suspended", resumeTicket: "tk" }),
+    t("PWA4-B1-f: 재개 표가 있는 정지 판정이 거절됐다"));
+  assert.doesNotThrow(() => checkAuthResult({ ...ready(), gen: null }),
+    t("PWA4-B1-f: 자격을 못 읽은 발급 직전 판정(세대 없음)이 거절됐다"));
+  assert.throws(() => checkAuthResult({ ...ready(), kind: "denied", back: null }),
+    t("PWA4-B1-f: 돌려보낼 판정에 주소가 없다"));
+  assert.doesNotThrow(() => checkAuthResult({ ...ready(), kind: "state_invalid", back: null }),
+    t("PWA4-B1-f: 주소를 믿기 전 판정은 주소 없이 끝나야 한다"));
+  // 차이 표: 칸은 설계 목록 안에 있고, 채울 묶음이 PWA-4 의 묶음 번호(2~7)다.
+  for (const [k, b] of Object.entries(AUTH_RESULT_PENDING)) {
+    assert.ok(AUTH_RESULT_FIELDS.includes(k), t(`PWA4-B1-g: 차이 표의 ${k} 가 설계 목록에 없다`));
+    assert.ok(Number.isInteger(b) && b >= 2 && b <= 7, t(`PWA4-B1-g: ${k} 를 채울 묶음이 없다`));
+  }
+  // 설계 목록이 늘거나 줄면 이 칸 목록도 따라가야 한다 — 설계서 §4-3 표의 행 수와 대조한다.
+  const design = fs.readFileSync(new URL("../docs/PWA3_SHARED_API_DESIGN.md", import.meta.url), "utf8");
+  const sec = design.slice(design.indexOf("### 4-3."), design.indexOf("### 4-4."));
+  const rows = sec.slice(sec.indexOf("| 돌려주는 것 | 무엇 |")).split("\n\n")[0]
+    .split("\n").filter((l) => l.startsWith("|")).slice(2);
+  assert.equal(rows.length, AUTH_RESULT_FIELDS.length,
+    t(`PWA4-B1-h: 설계서 §4-3 표는 ${rows.length}행인데 칸 목록은 ${AUTH_RESULT_FIELDS.length}개다`));
+  // 실패 판정은 전부 창구가 바꿀 문구와 상태를 갖는다.
+  for (const [k, f] of Object.entries(AUTH_FAIL))
+    assert.ok(Number.isInteger(f.s) && typeof f.m === "string" && f.m, t(`PWA4-B1-i: ${k} 의 응답 정보가 없다`));
+}
+
 console.log(`test-signup: ${n}개 통과 — 가입 state AEAD(nonce·AAD·키 길이·키 분리) · `
   + `필수 항목 fail-closed · 정책 기록 ${REQUIRED_POLICY_EVENTS}종 원자성 · CHECK 강제 · `
   + `소비 표식(순차·동시·재소비) · 로그인 경로가 계정을 안 만듦 · 만료 정리 · 로그 0건 · `
   + `T70 Turnstile(토큰 없음·위조·재사용·만료·검증 실패·시크릿 부재·콜백 대조·범위) · `
   + `T73 부분 시크릿(화면·시작·콜백·로그인에서 행 0건) · T74 action·hostname 대조 · `
   + `T77 제공자별 시크릿 쌍(9경우 · 카카오 선택 정책 유지 · 외부 호출 0) · `
-  + `T91 데이터 최소화(scope 허용목록 · users 칸 고정 · 살찐 응답의 PII 가 두 DB 어디에도 0건)`);
+  + `T91 데이터 최소화(scope 허용목록 · users 칸 고정 · 살찐 응답의 PII 가 두 DB 어디에도 0건) · `
+  + `PWA4-B1 로그인 완료 심사관의 결과 계약(빠진 칸 · 더한 칸 · 응답 금지 · 차이 표 · 설계 행 수)`);

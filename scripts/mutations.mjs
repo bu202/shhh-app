@@ -72,11 +72,9 @@ export const MUTATIONS = [
     what: "콜백의 제공자 설정 검사를 외부 호출 뒤로 옮긴다",
     invariant: "되돌릴 수 없는 외부 호출(code 교환) 앞에서 설정 미비를 끝낸다",
     transform: (src) => {
-      const block = "        if (!providerPossible(env, name))\n"
-        + "          return viaApp ? fail(\"로그인이 아직 준비되지 않았어요\", 503)\n"
-        + "                        : fail(null, 302, st.back + \"#login=fail\");\n";
+      const block = "  if (!providerPossible(env, name)) return authResult(\"provider_unready\", { back });\n";
       if (!src.includes(block)) return null;
-      const after = "        const who = await verifyProvider(env, url.origin, name, code, raw);\n";
+      const after = "  const who = await verifyProvider(env, url.origin, name, code, raw);\n";
       if (!src.includes(after)) return null;
       return src.replace(block, "").replace(after, after + block);
     },
@@ -891,8 +889,8 @@ export const MUTATIONS = [
     id: "M72", file: "worker/index.js", suite: "test-rights",
     what: "정지된 계정의 콜백이 그냥 로그인시킨다(자동 재개)",
     invariant: "OAuth 인증 성공만으로 처리가 재개되지 않는다 — 재개는 사용자가 명시적으로 고른다",
-    find: "          if (su && su.s !== null && su.s !== undefined) {",
-    replace: "          if (false && su && su.s !== null && su.s !== undefined) {",
+    find: "    if (su && su.s !== null && su.s !== undefined) {",
+    replace: "    if (false && su && su.s !== null && su.s !== undefined) {",
   },
   {
     id: "M73", file: "worker/index.js", suite: "test-rights",
@@ -1202,8 +1200,8 @@ export const MUTATIONS = [
     id: "M109", file: "worker/index.js", suite: "test-compat",
     what: "콜백이 state 안의 빌드를 안 본다",
     invariant: "제공자 호출 **앞에서** 대조한다 — 뒤에 두면 옛 화면 하나가 `code` 를 태운다",
-    find: "        if (st.b !== BUILD_ID)",
-    replace: "        if (false && st.b !== BUILD_ID)",
+    find: "  if (st.b !== BUILD_ID) return authResult(\"outdated\", { back });",
+    replace: "  if (false && st.b !== BUILD_ID) return authResult(\"outdated\", { back });",
   },
   {
     id: "M110", file: "js/authApi.js", suite: "test-client",
@@ -1326,8 +1324,8 @@ export const MUTATIONS = [
     id: "M123", file: "worker/index.js", suite: "test-actor-fence",
     what: "콜백이 자격 확인 시점의 세대를 안 넘긴다",
     invariant: "발급 문장이 요구하는 「그 시점」을 부르는 쪽이 실제로 넘겨야 한다",
-    find: "          token = await newSession(env, uid, elig ? Number(elig.gen) : null);",
-    replace: "          token = await newSession(env, uid, null);",
+    find: "    gen: elig ? Number(elig.gen) : null,",
+    replace: "    gen: null,",
   },
 
   // ── 2026-08-27 K3 · 옛 PWA 가 읽을 수 있는 화면 (위협 83) ───────────────
@@ -1549,8 +1547,8 @@ export const MUTATIONS = [
     id: "M152", file: "worker/index.js", suite: "test-deploy-matrix",
     what: "콜백 실패 안내를 다시 charset 없는 평문으로 돌려준다",
     invariant: "콜백은 최상위 이동이다 — 사람이 읽을 화면이 아니면 사용자가 할 수 있는 일이 없다",
-    find: "                           : (hash ? redir(hash) : loginFailPage(env, msg, status));",
-    replace: "                           : (hash ? redir(hash) : new Response(msg, { status }));",
+    find: "                             : (f.hash ? redir(r.back + \"#login=\" + f.hash) : loginFailPage(env, f.m, f.s));",
+    replace: "                             : (f.hash ? redir(r.back + \"#login=\" + f.hash) : new Response(f.m, { status: f.s }));",
   },
   {
     id: "M153", file: "scripts/test-deploy-matrix.mjs", suite: "test-deploy-matrix", kind: "정적",
@@ -2333,5 +2331,33 @@ export const MUTATIONS = [
     invariant: "자기 경계를 적은 페이지는 배포마다 바뀌어 BUILD_ID 고리가 끝나지 않는다",
     find: "    <p>이 페이지를 내보낸 배포 시점까지 저장소에 있던 사본만 여기에 둡니다.</p>",
     replace: "    <p>배포 경계는 <code>${DEPLOYED_SOURCE}</code> 입니다. 그 시점에 저장소에 있던 사본만 여기에 둡니다.</p>",
+  },
+  {
+    id: "M235", file: "worker/index.js", suite: "test-signup", kind: "동작",
+    what: "checkAuthResult 가 칸 개수를 안 본다(더한 칸이 통과한다)",
+    invariant: "공통 함수가 약속한 값이 하나라도 빠지면 창구가 쓰기 전에 실패한다(설계서 §4-3)",
+    find: "  if (got.length !== want.length || want.some((k) => !Object.hasOwn(r, k))",
+    replace: "  if (false && got.length !== want.length || want.some((k) => !Object.hasOwn(r, k))",
+  },
+  {
+    id: "M236", file: "worker/index.js", suite: "test-signup", kind: "동작",
+    what: "공통 함수 결과에서 재개 표 칸을 뺀다",
+    invariant: "목록이 조용히 줄어들면 실제 왕복이 실패한다 — 차이 표에 묶음이 배정되지 않은 값은 빠질 수 없다",
+    find: "  ({ kind, uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, ...v });",
+    replace: "  ({ kind, uid: null, gen: null, back: null, nonce: null, signedUp: null, ...v });",
+  },
+  {
+    id: "M237", file: "worker/index.js", suite: "test-signup", kind: "동작",
+    what: "checkAuthResult 가 평범한 객체인지 안 본다",
+    invariant: "공통 함수는 완성된 응답(또는 다른 객체)을 돌려주지 않는다",
+    find: "  if (r === null || typeof r !== \"object\" || Object.getPrototypeOf(r) !== Object.prototype)",
+    replace: "  if (r === null || typeof r !== \"object\")",
+  },
+  {
+    id: "M238", file: "worker/index.js", suite: "test-signup", kind: "동작",
+    what: "발급 직전 판정의 필수 값 검사를 끈다",
+    invariant: "세션을 발급하기 전에 계정 번호 · 확인용 값 · 새 가입 여부가 실제로 채워져 있어야 한다",
+    find: "  if (r.kind === \"ready\" && (r.uid === null || r.uid === undefined",
+    replace: "  if (false && r.kind === \"ready\" && (r.uid === null || r.uid === undefined",
   },
 ];

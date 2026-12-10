@@ -1901,6 +1901,209 @@ export default {
   },
 };
 
+// ── 로그인 완료 심사관(2026-12-09 · PWA-4 묶음 1 · 설계서 docs/PWA3_SHARED_API_DESIGN.md §4-3) ──
+// 비유: 두 창구(/exchange · /cb)가 같은 심사관에게 표를 넘기고, 심사관은 **판정 이름과 값**만 돌려준다.
+// 손님에게 무엇을 내줄지(JSON · 리다이렉트 · 쿠키 · 세션 발급)는 창구가 정한다.
+// ⛔ **완성된 응답을 돌려주지 않는다** — 응답 모양도 부수효과(거래 쿠키)도 창구마다 갈린다.
+// ⛔ **어느 창구로 왔는지를 받지 않는다** — 손님 종류는 경로가 아니라 서명된 표 안에서 와야 한다(PWA3-18a).
+// ⛔ 사용자 문구·상태코드도 여기 없다 — 판정 이름을 창구가 `AUTH_FAIL` 로 바꾼다.
+//
+// 설계서 §4-3 목록 ↔ 결과 객체의 칸(순서도 그 표와 같다):
+//   결과 이름=kind · 손님 종류=guest · 계정 번호=uid · 자격 세대=gen · 돌아갈 주소=back ·
+//   앱이 준 확인용 값=nonce · 새 가입 여부=signedUp · 재개 표=resumeTicket · 다음 봉인 쪽지=nextSeal
+// ⚠️ 「앱이 준 확인용 값」을 지금의 `nonce`(로그인을 시작한 화면이 보내고 그대로 되받는 값)로 읽은 것은
+//    해석이다 — 묶음 5(앱 다리)에서 앱 전용 값이 따로 필요해지면 이 줄을 고친다.
+export const AUTH_RESULT_FIELDS = Object.freeze([
+  "kind", "guest", "uid", "gen", "back", "nonce", "signedUp", "resumeTicket", "nextSeal",
+]);
+// ⚠️ **아직 못 만드는 값과 그것을 채울 묶음**(docs/PWA4_IMPLEMENTATION_PLAN.md §5 · 결정 1-가).
+//    여기 적힌 값만 잠시 빠질 수 있고, 적히지 않은 값이 빠지면 `checkAuthResult` 가 던진다.
+//    ⛔ 이 표가 비기 전에는 `checkAuthResult` 를 「§4-3 충족」이라 부르지 않는다.
+export const AUTH_RESULT_PENDING = Object.freeze({ guest: 5, nextSeal: 4 });
+
+const authResult = (kind, v = {}) =>
+  ({ kind, uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, ...v });
+
+// 판정 이름 → 창구가 내줄 것. `hash` 가 있으면 웹 창구는 `back#login=<hash>` 로 돌려보내고,
+// 없으면 사람이 읽는 안내 화면이다. 앱 창구는 언제나 JSON 이다.
+// ⚠️ `keepTxn` 은 **앱 창구가 거래 쿠키를 안 지우는** 갈래다 — 설계 결정 PWA3-10(표를 확인한 뒤의
+//    실패에서는 전부 지운다)과 **다르다.** 묶음 1 은 동작을 안 바꾸는 묶음이라 그대로 옮겼고,
+//    고치는 일은 묶음 5 몫이다(계획 §3). `outdated` 와 세션 경합(`raced`)의 앱 갈래도 같다.
+export const AUTH_FAIL = Object.freeze({
+  state_invalid:       { s: 400, m: "로그인 요청이 만료됐어요. 다시 눌러 주세요." },
+  back_not_allowed:    { s: 400, m: "허용되지 않은 주소예요" },
+  unbound:             { s: 400, m: "이 기기에서 시작한 로그인이 아니에요. 앱에서 다시 로그인해 주세요." },
+  policy_stale:        { s: 409, m: "약관이 새로 바뀌었어요. 다시 가입해 주세요",
+                         extra: { policyStale: true }, keepTxn: true, hash: "stale" },
+  signup_unready:      { s: 503, m: "회원가입이 아직 준비되지 않았어요" },
+  human_check_missing: { s: 400, m: "사람 확인이 필요해요. 다시 가입해 주세요." },
+  provider_unready:    { s: 503, m: "로그인이 아직 준비되지 않았어요", hash: "fail" },
+  login_unready:       { s: 503, m: "로그인이 아직 준비되지 않았어요", hash: "fail" },
+  denied:              { s: 400, m: "취소됐어요", hash: "denied" },
+  provider_failed:     { s: 502, m: "로그인에 실패했어요", hash: "fail" },
+  resume_unready:      { s: 503, m: "지금은 로그인할 수 없어요", hash: "fail" },
+  signup_required:     { s: 404, m: "아직 가입하지 않으셨어요",
+                         extra: { signupRequired: true }, keepTxn: true, hash: "signup_required" },
+  tombstone_unready:   { s: 503, m: "회원가입이 아직 준비되지 않았어요" },
+  state_used:          { s: 409, m: "이미 처리된 가입 요청이에요. 다시 시작해 주세요",
+                         extra: { stateUsed: true }, keepTxn: true, hash: "used" },
+  signup_failed:       { s: 500, m: "가입에 실패했어요", hash: "fail" },
+});
+export const AUTH_KINDS = Object.freeze([...Object.keys(AUTH_FAIL), "outdated", "suspended", "ready"]);
+// 돌아갈 주소를 아직 믿을 수 없는 판정(허용 목록 대조 전) — 이 둘만 `back` 이 비어도 된다.
+const AUTH_NO_BACK = new Set(["state_invalid", "back_not_allowed"]);
+
+// ⛔ **값이 하나라도 빠지면 던진다**(설계서 §4-3 · PWA3-8). 창구는 결과를 쓰기 전에 반드시 이것을 지난다.
+// ⚠️ **안에서 만든 평범한 객체를 검사하는 장치다** — 손잡이(트랩)를 단 프록시처럼 일부러 꾸민 객체까지
+//    가려내지는 못한다(2026-12-10 Codex 검토 · 재현으로 통과 확인). 결과를 만드는 곳이 `finishAuth` 하나뿐이고
+//    그 결과는 바깥 입력으로 들어오지 않는다 — 그래서 막을 대상은 「코드를 고치다 칸을 빠뜨리는 실수」다.
+export function checkAuthResult(r) {
+  if (r === null || typeof r !== "object" || Object.getPrototypeOf(r) !== Object.prototype)
+    throw new Error("finishAuth: 결과는 평범한 객체여야 한다 — 완성된 응답을 돌려주지 않는다");
+  const want = AUTH_RESULT_FIELDS.filter((k) => !Object.hasOwn(AUTH_RESULT_PENDING, k));
+  // ⚠️ `Object.keys` 는 심벌 키와 숨은(열거 안 되는) 칸을 못 본다 — 자기 칸을 **전부** 센다
+  //    (2026-12-09 Codex 검토). 칸은 값을 그대로 담은 보이는 칸이어야 한다(읽을 때 계산되는 칸 금지).
+  const got = Reflect.ownKeys(r);
+  if (got.length !== want.length || want.some((k) => !Object.hasOwn(r, k))
+      || got.some((k) => { const d = Object.getOwnPropertyDescriptor(r, k); return !("value" in d) || !d.enumerable; }))
+    throw new Error(`finishAuth: 돌려준 칸 [${got.map(String)}] ≠ 약속한 칸 [${want}]`);
+  if (!AUTH_KINDS.includes(r.kind)) throw new Error(`finishAuth: 모르는 판정 ${r.kind}`);
+  const filled = (v) => typeof v === "string" && v !== "";
+  if (!AUTH_NO_BACK.has(r.kind) && !filled(r.back))
+    throw new Error(`finishAuth: ${r.kind} 에 돌아갈 주소가 없다`);
+  if (r.kind === "suspended" && !filled(r.resumeTicket))
+    throw new Error("finishAuth: 정지 판정에 재개 표가 없다");
+  if (r.kind === "ready" && (r.uid === null || r.uid === undefined
+      || typeof r.nonce !== "string" || typeof r.signedUp !== "boolean"
+      || !(r.gen === null || Number.isFinite(r.gen))))
+    throw new Error("finishAuth: 발급 직전 판정에 계정 번호 · 확인용 값 · 새 가입 여부 · 자격 세대가 다 있어야 한다");
+  return r;
+}
+
+// **두 갈래가 같은 판정을 쓴다.** 흐름이 갈려도 「누가 왔나·계정을 만들 자격이 있나」는
+// 한 곳이어야 한쪽만 고치는 실수가 안 난다. 이 함수가 그 한 곳이고, 세션 발급 **직전**에서 멈춘다.
+//
+// ⚠️ 검사 순서가 곧 방어다. **외부 호출(code 교환) 앞에서 할 수 있는 것은 전부 앞에서 한다** —
+//    한도 · state 복호화/서명 · 제공자 일치 · 브라우저 결속(shh_t) · 정책 번들 일치 · 키 설정.
+//    뒤로 미루면 위조 state 하나가 제공자 호출 두 번을 유발하고, `code` 는 되돌릴 수 없다.
+async function finishAuth(env, req, url, name) {
+  const raw = url.searchParams.get("state");
+  // 가입 state 는 `v1.` 로 시작한다. 로그인 state 는 b64u(JSON 배열)이라 그렇게 시작할 수
+  // 없다 — 두 형식을 **접두사 하나로** 가른다(scripts/test-signup.mjs 가 이 성질을 잠근다).
+  const isSignup = typeof raw === "string" && raw.startsWith("v1.");
+  const st = isSignup ? await takeSignupState(env, raw, name) : await takeState(env, raw);
+  if (!st || (!isSignup && st.provider !== name)) return authResult("state_invalid");
+  // 복귀 주소는 서명·암호문 안에 있지만 **리다이렉트 목적지**라 한 번 더 본다 —
+  // allowed 가 좁아진 직후 옛 state 가 돌아오는 경우가 여기서 걸린다.
+  // ⚠️ **이 검사가 맨 앞이다** — 아래 갈래들이 `back` 으로 리다이렉트하기 때문이다.
+  let backOrigin = null;
+  try { backOrigin = new URL(st.back).origin; } catch { /* 아래에서 400 */ }
+  if (!allowed(env, backOrigin)) return authResult("back_not_allowed");
+  const back = st.back;
+
+  // ── 이 왕복을 시작한 화면이 **지금 배포와 같은 세대인가** (2026-08-27 · 위협 80) ──
+  // ⚠️ **제공자 호출보다 한참 앞이다.** 뒤에 두면 옛 화면 하나가 `code` 를 태우고,
+  //    그 code 는 되돌릴 수 없다. 시작과 콜백 사이에 새 배포가 나가면 여기서 걸린다 —
+  //    그 화면은 이미 낡았으므로 처음부터 다시 하는 것이 맞다.
+  // ⛔ **인증이 아니다.** 값은 공개돼 있다. 아래 브라우저 결속(`bound`)이 그대로 남는다.
+  if (st.b !== BUILD_ID) return authResult("outdated", { back });
+
+  // **표를 본다.** 공격자가 자기 code/state 링크를 남에게 보내도 여기서 끝난다 —
+  // 그 사람 브라우저에는 우리가 심은 표가 없다. code 교환·세션 생성 **이전**이라
+  // 실패해도 남는 것이 없다(제공자 호출도 안 나간다).
+  if (!(await bound(env, req, st))) return authResult("unbound", { back });
+
+  if (isSignup) {
+    // 화면이 본 문서와 우리가 기록할 문서가 다르면 **기록하지 않는다.**
+    if (st.pv !== POLICY_BUNDLE.pv) return authResult("policy_stale", { back });
+    // ⚠️ **`/signup/start` 와 같은 함수다.** 여기서 다시 보는 이유: 시작과 콜백 사이에
+    //    시크릿이 지워질 수 있고, 무엇보다 **이 검사는 제공자 호출 앞에 있어야** 실패가
+    //    되돌릴 수 있는 실패로 남는다(호출이 나가면 `code` 가 소비된다).
+    if (!signupPossible(env)) return authResult("signup_unready", { back });
+    // ⚠️ **사람 확인을 지난 가입인가**(2026-08-22 · 결정 3). `/signup/start` 가 Turnstile 을
+    //    통과시킨 뒤에만 `hv` 를 넣는다. 이 값은 AEAD 안에 있어 위조할 수 없고, 그래서
+    //    「가입 시작을 건너뛰고 제공자 인증만으로 계정을 만든다」가 여기서 끝난다.
+    //    ⛔ 이 검사가 없으면 Turnstile 은 **화면 장식**이 된다 — 서버가 그 결과를 한 번도
+    //       안 보기 때문이다.
+    if (st.hv !== 1) return authResult("human_check_missing", { back });
+  }
+
+  // ⚠️ **이 제공자로 교환을 끝낼 수 있나 — 외부 호출 앞에서 본다.** secret 이 없으면
+  //    토큰 교환이 반드시 실패하는데, 그 실패는 `code` 를 태운 **뒤**에 온다.
+  //    시작 경로를 막아도 **옛 링크가 콜백으로 직접 올 수 있으므로** 여기서도 본다.
+  if (!providerPossible(env, name)) return authResult("provider_unready", { back });
+  // ⚠️ **세션을 만들 수 있는 배포인가 — 외부 호출 앞에서 본다.** 없으면 왕복 끝에
+  //    쓸 수 없는 세션을 심게 되고, `code` 는 이미 소비돼 되돌릴 수 없다.
+  if (!loginPossible(env)) return authResult("login_unready", { back });
+
+  const code = url.searchParams.get("code");
+  if (!code) return authResult("denied", { back });
+
+  // ── 여기서부터는 되돌릴 수 없다 — 외부 호출 2회가 나가고 code 가 소비된다 ──
+  const who = await verifyProvider(env, url.origin, name, code, raw);
+  if (!who) return authResult("provider_failed", { back });
+
+  const existing = await findUser(env, name, who.subject);
+
+  // ── 정지된 계정은 **세션을 받지 못한다** ──
+  // ⛔ 「OAuth 인증에 성공했으니 재개」로 두면 정지가 사실상 없는 것과 같다 — 습관적으로
+  //    로그인 버튼을 누르는 것만으로 처리가 다시 시작되고 본인은 모른다.
+  // 대신 **제한된 상태 하나**만 전달한다: 「이 계정은 정지 중이고 재개가 필요하다」.
+  // 재개 티켓은 창구가 HttpOnly 쿠키로 심고 주소에는 `#login=suspended` 만 남긴다 —
+  // 제공자 회원번호도 티켓도 URL·기록·리퍼러에 남지 않는다.
+  //
+  // ⚠️ **가입 갈래에서도 여기서 끝난다.** 소비 표식조차 남기지 않는다 — 정지된 계정에
+  //    대한 가입 요청은 아무것도 바꾸지 않아야 하고, 쓰지 않은 state 는 스스로 만료된다.
+  // ⚠️ 판정은 **주 D1 을 다시 읽어** 한다. 위 `findUser` 는 uid 만 답한다.
+  let elig = existing ? await loginEligibility(env, existing) : null;
+  if (existing) {
+    const su = elig;
+    if (su && su.s !== null && su.s !== undefined) {
+      let ticket;
+      try { ticket = await makeResumeTicket(env, existing, name, who.subject); }
+      catch { return authResult("resume_unready", { back }); }
+      return authResult("suspended", { back, resumeTicket: ticket });
+    }
+  }
+
+  let uid = existing;
+  if (!existing && !isSignup) {
+    // **로그인 경로는 계정을 만들지 않는다.** 이것이 이번 단계의 핵심 변경이다 —
+    // 예전에는 이 자리가 곧 가입이었고, 버튼 한 번이 약관도 연령 확인도 없이 계정을 만들었다.
+    return authResult("signup_required", { back });
+  }
+  if (isSignup) {
+    // 소비 표식은 **제공자 검증이 끝난 뒤에만** 쓴다 — 위조 state 반복만으로 DB 쓰기가
+    // 일어나지 않게(2026-08-11 에 없앤 「인증 없는 자리의 쓰기」를 되살리지 않는다).
+    let hash;
+    try { hash = await stateTombstone(env, raw); }
+    catch { return authResult("tombstone_unready", { back }); }
+    try {
+      // 이미 계정이 있으면 표식만 남기고, 없으면 표식·계정·정책 기록을 **한 batch** 로.
+      uid = existing
+        ? (await consumeSignupState(env, hash, st.exp), existing)
+        : await createAccountWithPolicy(env, name, who.subject,
+            { stateHash: hash, stateExp: st.exp, occurredAt: st.occurredAt });
+    } catch {
+      // PRIMARY KEY 충돌 = 이 state 는 이미 쓰였다. batch 전체가 롤백됐으므로
+      // 계정도 정책 기록도 **하나도 안 생겼다**. fallback 으로 통과시키지 않는다.
+      return authResult("state_used", { back });
+    }
+    if (!uid) return authResult("signup_failed", { back });
+    await sweepSignupStates(env, Date.now());
+  }
+
+  // 방금 만든 계정은 자격을 아직 안 읽었다 — 여기서 한 번 읽고, 그 세대를 발급 문장이
+  // 다시 요구한다(창구가 `gen` 을 그대로 `newSession` 에 넘긴다).
+  if (!elig || elig.gen === undefined) elig = await loginEligibility(env, uid);
+  return authResult("ready", {
+    back, uid,
+    gen: elig ? Number(elig.gen) : null,
+    nonce: st.nonce || st.n || "",
+    signedUp: isSignup && !existing,
+  });
+}
+
 async function route(req, env, rc) {
     const { url, path, gate, lease, rt } = rc;
 
@@ -2140,45 +2343,15 @@ async function route(req, env, rc) {
     //   /exchange/:provider  앱이 code 를 넘겨 준다(네이버). JSON 으로 답한다
     //   /cb/:provider        제공자가 우리에게 직접 돌려보낸다(카카오·구글). 302 로 답한다
     //
-    // **두 갈래가 같은 판정을 쓴다.** 흐름이 갈려도 「누가 왔나·계정을 만들 자격이 있나」는
-    // 한 곳이어야 한쪽만 고치는 실수가 안 난다. 아래 finishAuth() 가 그 한 곳이다.
-    //
-    // ⚠️ 검사 순서가 곧 방어다. **외부 호출(code 교환) 앞에서 할 수 있는 것은 전부 앞에서 한다** —
-    //    한도 · state 복호화/서명 · 제공자 일치 · 브라우저 결속(shh_t) · 정책 번들 일치 · 키 설정.
-    //    뒤로 미루면 위조 state 하나가 제공자 호출 두 번을 유발하고, `code` 는 되돌릴 수 없다.
+    // **두 갈래가 같은 판정을 쓴다.** 아래 finishAuth() 가 그 한 곳이다 — 이 자리(창구)는
+    // 판정 이름을 응답 · 쿠키로 바꾸고 세션을 발급하는 일만 한다(설계서 §4-3).
     {
       const mx = path.match(/^\/(exchange|cb)\/(\w+)$/);
       if (mx && isProvider(mx[2])) {
         const viaApp = mx[1] === "exchange", name = mx[2];
-        // 응답 모양이 갈린다. /exchange 는 앱이 fetch 하므로 JSON, /cb 는 브라우저가 직접
-        // 도착하므로 사람이 읽는 글이거나 리다이렉트다.
-        const fail = (msg, status, hash) => {
-          const r = viaApp ? json(env, req, { error: msg }, status)
-                           : (hash ? redir(hash) : loginFailPage(env, msg, status));
-          r.headers.append("Set-Cookie", clearTxn());
-          return r;
-        };
+        const r = checkAuthResult(await finishAuth(env, req, url, name));
 
-        const raw = url.searchParams.get("state");
-        // 가입 state 는 `v1.` 로 시작한다. 로그인 state 는 b64u(JSON 배열)이라 그렇게 시작할 수
-        // 없다 — 두 형식을 **접두사 하나로** 가른다(scripts/test-signup.mjs 가 이 성질을 잠근다).
-        const isSignup = typeof raw === "string" && raw.startsWith("v1.");
-        const st = isSignup ? await takeSignupState(env, raw, name) : await takeState(env, raw);
-        if (!st || (!isSignup && st.provider !== name))
-          return fail("로그인 요청이 만료됐어요. 다시 눌러 주세요.", 400);
-        // 복귀 주소는 서명·암호문 안에 있지만 **리다이렉트 목적지**라 한 번 더 본다 —
-        // allowed 가 좁아진 직후 옛 state 가 돌아오는 경우가 여기서 걸린다.
-        // ⚠️ **이 검사가 맨 앞이다** — 아래 갈래들이 `st.back` 으로 리다이렉트하기 때문이다.
-        let backOrigin = null;
-        try { backOrigin = new URL(st.back).origin; } catch { /* 아래에서 400 */ }
-        if (!allowed(env, backOrigin)) return fail("허용되지 않은 주소예요", 400);
-
-        // ── 이 왕복을 시작한 화면이 **지금 배포와 같은 세대인가** (2026-08-27 · 위협 80) ──
-        // ⚠️ **제공자 호출보다 한참 앞이다.** 뒤에 두면 옛 화면 하나가 `code` 를 태우고,
-        //    그 code 는 되돌릴 수 없다. 시작과 콜백 사이에 새 배포가 나가면 여기서 걸린다 —
-        //    그 화면은 이미 낡았으므로 처음부터 다시 하는 것이 맞다.
-        // ⛔ **인증이 아니다.** 값은 공개돼 있다. 아래 브라우저 결속(`bound`)이 그대로 남는다.
-        if (st.b !== BUILD_ID)
+        if (r.kind === "outdated")
           // ⚠️ 리다이렉트 갈래는 **조각이 아니라 화면**이다(2026-08-27 · 위협 83).
           //    `#login=outdated` 를 읽을 코드가 옛 세대에는 없다 — 사용자에게는 빈 화면이다.
           // ⚠️ 기준은 **경로**다(2026-08-28). `viaApp` 은 제공자 설정이라 「이 요청이 최상위
@@ -2188,134 +2361,48 @@ async function route(req, env, rc) {
             : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요",
                                updateRequired: true, build: BUILD_ID }, 426);
 
-        // **표를 본다.** 공격자가 자기 code/state 링크를 남에게 보내도 여기서 끝난다 —
-        // 그 사람 브라우저에는 우리가 심은 표가 없다. code 교환·세션 생성 **이전**이라
-        // 실패해도 남는 것이 없다(제공자 호출도 안 나간다).
-        if (!(await bound(env, req, st)))
-          return fail("이 기기에서 시작한 로그인이 아니에요. 앱에서 다시 로그인해 주세요.", 400);
-
-        if (isSignup) {
-          // 화면이 본 문서와 우리가 기록할 문서가 다르면 **기록하지 않는다.**
-          if (st.pv !== POLICY_BUNDLE.pv)
-            return viaApp
-              ? json(env, req, { error: "약관이 새로 바뀌었어요. 다시 가입해 주세요", policyStale: true }, 409)
-              : fail(null, 302, st.back + "#login=stale");
-          // ⚠️ **`/signup/start` 와 같은 함수다.** 여기서 다시 보는 이유: 시작과 콜백 사이에
-          //    시크릿이 지워질 수 있고, 무엇보다 **이 검사는 제공자 호출 앞에 있어야** 실패가
-          //    되돌릴 수 있는 실패로 남는다(호출이 나가면 `code` 가 소비된다).
-          if (!signupPossible(env)) return fail("회원가입이 아직 준비되지 않았어요", 503);
-          // ⚠️ **사람 확인을 지난 가입인가**(2026-08-22 · 결정 3). `/signup/start` 가 Turnstile 을
-          //    통과시킨 뒤에만 `hv` 를 넣는다. 이 값은 AEAD 안에 있어 위조할 수 없고, 그래서
-          //    「가입 시작을 건너뛰고 제공자 인증만으로 계정을 만든다」가 여기서 끝난다.
-          //    ⛔ 이 검사가 없으면 Turnstile 은 **화면 장식**이 된다 — 서버가 그 결과를 한 번도
-          //       안 보기 때문이다.
-          if (st.hv !== 1) return fail("사람 확인이 필요해요. 다시 가입해 주세요.", 400);
+        if (r.kind === "suspended") {
+          const res = viaApp
+            ? json(env, req, { error: "처리정지 중인 계정이에요", suspended: true }, 403)
+            : redir(r.back + "#login=suspended");
+          res.headers.append("Set-Cookie", setResumeCookie(r.resumeTicket));
+          res.headers.append("Set-Cookie", clearTxn());
+          return res;
         }
 
-        // ⚠️ **이 제공자로 교환을 끝낼 수 있나 — 외부 호출 앞에서 본다.** secret 이 없으면
-        //    토큰 교환이 반드시 실패하는데, 그 실패는 `code` 를 태운 **뒤**에 온다.
-        //    시작 경로를 막아도 **옛 링크가 콜백으로 직접 올 수 있으므로** 여기서도 본다.
-        if (!providerPossible(env, name))
-          return viaApp ? fail("로그인이 아직 준비되지 않았어요", 503)
-                        : fail(null, 302, st.back + "#login=fail");
-        // ⚠️ **세션을 만들 수 있는 배포인가 — 외부 호출 앞에서 본다.** 없으면 왕복 끝에
-        //    쓸 수 없는 세션을 심게 되고, `code` 는 이미 소비돼 되돌릴 수 없다.
-        if (!loginPossible(env))
-          return viaApp ? fail("로그인이 아직 준비되지 않았어요", 503)
-                        : fail(null, 302, st.back + "#login=fail");
-
-        const code = url.searchParams.get("code");
-        if (!code) {
+        if (r.kind !== "ready") {
           // ⚠️ `error` 는 **제공자가 URL 에 실어 보낸 문자열**이다 — 길이도 내용도 우리 것이 아니다.
-          if (!viaApp) console.log("[cb] no code", name, logSafe(url.searchParams.get("error")));
-          return viaApp ? fail("취소됐어요", 400) : fail(null, 302, st.back + "#login=denied");
+          if (r.kind === "denied" && !viaApp)
+            console.log("[cb] no code", name, logSafe(url.searchParams.get("error")));
+          // 응답 모양이 갈린다. /exchange 는 앱이 fetch 하므로 JSON, /cb 는 브라우저가 직접
+          // 도착하므로 사람이 읽는 글이거나 리다이렉트다.
+          const f = AUTH_FAIL[r.kind];
+          const res = viaApp ? json(env, req, { error: f.m, ...f.extra }, f.s)
+                             : (f.hash ? redir(r.back + "#login=" + f.hash) : loginFailPage(env, f.m, f.s));
+          if (!(viaApp && f.keepTxn)) res.headers.append("Set-Cookie", clearTxn());
+          return res;
         }
 
-        // ── 여기서부터는 되돌릴 수 없다 — 외부 호출 2회가 나가고 code 가 소비된다 ──
-        const who = await verifyProvider(env, url.origin, name, code, raw);
-        if (!who) return viaApp ? fail("로그인에 실패했어요", 502) : fail(null, 302, st.back + "#login=fail");
-
-        const existing = await findUser(env, name, who.subject);
-
-        // ── 정지된 계정은 **세션을 받지 못한다** ──
-        // ⛔ 「OAuth 인증에 성공했으니 재개」로 두면 정지가 사실상 없는 것과 같다 — 습관적으로
-        //    로그인 버튼을 누르는 것만으로 처리가 다시 시작되고 본인은 모른다.
-        // 대신 **제한된 상태 하나**만 전달한다: 「이 계정은 정지 중이고 재개가 필요하다」.
-        // 재개 티켓은 HttpOnly 쿠키로 심고 주소에는 `#login=suspended` 만 남긴다 —
-        // 제공자 회원번호도 티켓도 URL·기록·리퍼러에 남지 않는다.
-        //
-        // ⚠️ **가입 갈래에서도 여기서 끝난다.** 소비 표식조차 남기지 않는다 — 정지된 계정에
-        //    대한 가입 요청은 아무것도 바꾸지 않아야 하고, 쓰지 않은 state 는 스스로 만료된다.
-        // ⚠️ 판정은 **주 D1 을 다시 읽어** 한다. 위 `findUser` 는 uid 만 답한다.
-        let elig = existing ? await loginEligibility(env, existing) : null;
-        if (existing) {
-          const su = elig;
-          if (su && su.s !== null && su.s !== undefined) {
-            let ticket;
-            try { ticket = await makeResumeTicket(env, existing, name, who.subject); }
-            catch { return viaApp ? fail("지금은 로그인할 수 없어요", 503)
-                                  : fail(null, 302, st.back + "#login=fail"); }
-            const r = viaApp
-              ? json(env, req, { error: "처리정지 중인 계정이에요", suspended: true }, 403)
-              : redir(st.back + "#login=suspended");
-            r.headers.append("Set-Cookie", setResumeCookie(ticket));
-            r.headers.append("Set-Cookie", clearTxn());
-            return r;
-          }
-        }
-
-        let uid = existing;
-        if (!existing && !isSignup) {
-          // **로그인 경로는 계정을 만들지 않는다.** 이것이 이번 단계의 핵심 변경이다 —
-          // 예전에는 이 자리가 곧 가입이었고, 버튼 한 번이 약관도 연령 확인도 없이 계정을 만들었다.
-          return viaApp
-            ? json(env, req, { error: "아직 가입하지 않으셨어요", signupRequired: true }, 404)
-            : fail(null, 302, st.back + "#login=signup_required");
-        }
-        if (isSignup) {
-          // 소비 표식은 **제공자 검증이 끝난 뒤에만** 쓴다 — 위조 state 반복만으로 DB 쓰기가
-          // 일어나지 않게(2026-08-11 에 없앤 「인증 없는 자리의 쓰기」를 되살리지 않는다).
-          let hash;
-          try { hash = await stateTombstone(env, raw); }
-          catch { return fail("회원가입이 아직 준비되지 않았어요", 503); }
-          try {
-            // 이미 계정이 있으면 표식만 남기고, 없으면 표식·계정·정책 기록을 **한 batch** 로.
-            uid = existing
-              ? (await consumeSignupState(env, hash, st.exp), existing)
-              : await createAccountWithPolicy(env, name, who.subject,
-                  { stateHash: hash, stateExp: st.exp, occurredAt: st.occurredAt });
-          } catch {
-            // PRIMARY KEY 충돌 = 이 state 는 이미 쓰였다. batch 전체가 롤백됐으므로
-            // 계정도 정책 기록도 **하나도 안 생겼다**. fallback 으로 통과시키지 않는다.
-            return viaApp
-              ? json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요", stateUsed: true }, 409)
-              : fail(null, 302, st.back + "#login=used");
-          }
-          if (!uid) return viaApp ? fail("가입에 실패했어요", 500) : fail(null, 302, st.back + "#login=fail");
-          await sweepSignupStates(env, Date.now());
-        }
-
-        // 세션은 **batch 가 성공한 뒤에만** 만든다.
-        // 방금 만든 계정은 자격을 아직 안 읽었다 — 여기서 한 번 읽고, 그 세대를 발급 문장이
-        // 다시 요구한다.
-        if (!elig || elig.gen === undefined) elig = await loginEligibility(env, uid);
+        // 세션은 **판정이 끝난 뒤에만** 만든다.
         let token;
         try {
-          token = await newSession(env, uid, elig ? Number(elig.gen) : null);
+          token = await newSession(env, r.uid, r.gen);
         } catch (e) {
           // ⛔ **자격이 사라졌다**(정지·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
           //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
           if (!(e instanceof SessionRace)) throw e;
-          return viaApp
-            ? json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409)
-            : fail(null, 302, st.back + "#login=fail");
+          if (viaApp)
+            return json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409);
+          const res = redir(r.back + "#login=fail");
+          res.headers.append("Set-Cookie", clearTxn());
+          return res;
         }
         // 토큰을 **주소에도 본문에도 싣지 않는다.** 쿠키로 심는다 — 앱이 손에 쥐지 않으면
         // 「남에게 보낼 수 있는 로그인 링크」라는 것 자체가 만들어지지 않는다.
         const okRes = viaApp
-          ? json(env, req, { ok: true, n: st.nonce || st.n || "", signedUp: isSignup && !existing })
-          : redir(st.back + "#login=ok&via=" + name + "&n=" + encodeURIComponent(st.nonce || st.n || "")
-                  + (isSignup && !existing ? "&new=1" : ""));
+          ? json(env, req, { ok: true, n: r.nonce, signedUp: r.signedUp })
+          : redir(r.back + "#login=ok&via=" + name + "&n=" + encodeURIComponent(r.nonce)
+                  + (r.signedUp ? "&new=1" : ""));
         okRes.headers.append("Set-Cookie", setCookie(token));
         okRes.headers.append("Set-Cookie", clearTxn());   // 표는 한 번 쓰고 버린다
         return okRes;
