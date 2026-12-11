@@ -1033,8 +1033,17 @@ function failOn(db, needle) {
   //      받은 값이 아니라 사용자가 앱에서 만든 상태 시각**이라 최소수집 원칙과 충돌하지 않는다 —
   //      그래도 목록에 손으로 더해야 통과하도록 남긴다. 칸이 느는 순간 사람이 한 번 보는 것,
   //      그것이 이 검사의 값이다.
+  //   ⚠️ 2026-12-10 에 여섯이 늘었다(migration 0008 · PWA-4 묶음 2 · 설계서 §5-3 ㄱ). 사람이 한 번 본 결과:
+  //      · `idv_subject_hmac` · `idv_key_version` — 본인확인 구분값의 **열쇠 있는 요약**과 그 열쇠 판. 원문이 아니다.
+  //      · `birthdate_enc` — 본인확인이 준 생년월일을 **암호화한 값**. 저장 자체는 사용자 결정이다
+  //        (2026-09-02 사용자 결정 1 · `docs/ROADMAP.md` 게이트 R6 · 2단계 결정서 §29-1a). 제공자 응답에서 오지 않는다.
+  //      · `last_login_at` — 앱이 만든 시각. · `provider_token_enc` · `provider_token_key_version` — 탈퇴 때 연결을
+  //        끊으려고 맡아 두는 제공자 열쇠의 **암호화한 값**과 그 판(설계서 §5-3 ㄱ).
+  //      ⛔ 이름 · 전화번호 · 이메일 칸은 여전히 없다. 본인확인 응답의 이름 · 전화번호가 저장되지 않는지는
+  //         그 응답을 받는 코드가 생기는 묶음 4 에서 아래 c 를 넓혀 잰다(T91 넓히기).
   assert.deepEqual(cols.sort(),
-    ["created_at", "id", "provider", "provider_subject", "session_version", "suspended_at"],
+    ["birthdate_enc", "created_at", "id", "idv_key_version", "idv_subject_hmac", "last_login_at", "provider",
+     "provider_subject", "provider_token_enc", "provider_token_key_version", "session_version", "suspended_at"],
     t(`T91-b: users 표의 칸이 바뀌었다 — ${cols.join(",")}`));
 
   // -- c. **제공자가 더 줘도 저장하지 않는다.** 살찐 응답으로 실제 가입을 끝까지 돌리고

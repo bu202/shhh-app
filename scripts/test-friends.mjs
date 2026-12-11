@@ -1959,7 +1959,9 @@ function befriend(env, a, b, status = "accepted") {
   // ⚠️ **계정을 먼저 만들고 나서 행을 지운다.** 순서가 반대면 가입 자체가 임차증을 못 따서
   //    재려던 것(행이 없을 때 읽기가 막히나)이 아니라 준비 단계에서 죽는다.
   const B = await signUp(empty, "kakao", "norow");
-  empty.LEDGER._db.exec("DELETE FROM maintenance");
+  // ⚠️ 0007 부터 장부가 이 줄 지우기를 거절한다(장벽 세대 보존) — 이 시험은 그 공사도 안 걸린 절반짜리 장부를
+  //    흉내내므로 그 트리거부터 걷어 낸다.
+  empty.LEDGER._db.exec("DROP TRIGGER IF EXISTS maintenance_no_delete; DELETE FROM maintenance");
   assert.equal((await call(empty, B.token, "/book")).status, 503, "T8-a2: maintenance 행이 없는데 통과했다");
 }
 

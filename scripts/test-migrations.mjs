@@ -153,6 +153,67 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   lmig.exec(readFileSync(path.join(LEDGER_DIR, lfiles[0]), "utf8"));
   assert.deepEqual(shape(lmig), shape(ldec), "ledger 0001 을 두 번 돌리면 모양이 바뀐다");
 
+  // 12. **PWA-4 묶음 2 — 새 칸 · 새 표가 설계의 약속을 실제로 지키나**(2026-12-10 · 설계서 §5-3 · §9-2).
+  //     위 모양 비교는 칸과 인덱스만 본다 — CHECK · 트리거 · 외래키 동작은 여기서 따로 잰다.
+  //     **이전으로 만든 DB 와 schema 로 만든 DB 둘 다** 같은 약속을 지켜야 한다(한쪽만 지키면 갈라진 것이다).
+  for (const [label, db] of [["migrations", fresh(files.map((f) => readFileSync(path.join(MIG_DIR, f), "utf8")))],
+                             ["schema.sql", fresh([readFileSync(path.join(ROOT, "worker/schema.sql"), "utf8")])]]) {
+    const U = (id, sub) => db.exec(`INSERT INTO users (id,provider,provider_subject,session_version,created_at) VALUES ('${id}','k','${sub}',0,0)`);
+    U("p", "1"); U("q", "2"); U("r", "3");
+    // 12-a. 본인확인 요약 — 비어 있는(NULL) 옛 행끼리는 안 부딪히고, 같은 요약은 부딪히고, 빈 문자열끼리도 부딪힌다.
+    db.exec("UPDATE users SET idv_subject_hmac = 'h1' WHERE id = 'p'");
+    assert.throws(() => db.exec("UPDATE users SET idv_subject_hmac = 'h1' WHERE id = 'q'"), /UNIQUE/,
+      `[${label}] 같은 본인확인 요약이 두 회원에 들어갔다 — 같은 사람 두 번 가입을 못 막는다`);
+    db.exec("UPDATE users SET idv_subject_hmac = '' WHERE id = 'q'");
+    assert.throws(() => db.exec("UPDATE users SET idv_subject_hmac = '' WHERE id = 'r'"), /UNIQUE/,
+      `[${label}] 빈 문자열끼리 안 부딪혔다 — 설계는 「빈 문자열은 부딪힌다 · 그래서 넣지 않는다」를 전제로 한다`);
+    db.exec("UPDATE users SET idv_subject_hmac = NULL WHERE id IN ('q','r')");
+    // 12-b. 회원을 지우면 새 번호표 표와 다시 확인 시도 표의 행이 함께 지워진다.
+    db.exec("INSERT INTO app_handoff_tickets (ticket_hash,user_id,verifier_hash,session_version,expires_at) VALUES ('t1','p','v',0,9)");
+    db.exec("INSERT INTO idv_reverify_attempts (user_id,session_version,purpose,attempt_hash,issued_at,expires_at,state) VALUES ('p',0,'x','a1',0,9,'s')");
+    assert.throws(() => db.exec("INSERT INTO idv_reverify_attempts (user_id,session_version,purpose,attempt_hash,issued_at,expires_at,state) VALUES ('q',0,'x','a1',0,9,'s')"),
+      /UNIQUE/, `[${label}] 시도 번호 요약이 겹쳤다`);
+    db.exec("DELETE FROM users WHERE id = 'p'");
+    for (const t of ["app_handoff_tickets", "idv_reverify_attempts"])
+      assert.equal(db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n, 0,
+        `[${label}] 회원을 지웠는데 ${t} 에 행이 남았다 — 지워진 사람의 번호표 · 시도가 산다`);
+    // 12-c. 공사 세대 표 — 처음부터 한 줄이 있고, 늘리기는 되고, 줄이기 · 지우기 · 둘째 줄 · 덮어 넣기로 되돌리기는 안 된다.
+    const fence = () => db.prepare("SELECT COUNT(*) n, MAX(generation) g FROM migration_fence").get();
+    assert.equal(fence().n, 1, `[${label}] 공사 세대 표에 첫 줄이 없다 — 맞추는 문장이 0행이 된다`);
+    db.exec("UPDATE migration_fence SET generation = generation + 3 WHERE id = 1");
+    const g0 = fence().g;
+    assert.throws(() => db.exec("UPDATE migration_fence SET generation = generation - 1 WHERE id = 1"), /only increases/,
+      `[${label}] 공사 세대가 줄었다`);
+    assert.throws(() => db.exec("DELETE FROM migration_fence"), /only increases/, `[${label}] 공사 세대 줄이 지워졌다`);
+    db.exec("INSERT INTO migration_fence (id, generation) VALUES (2, 0)");   // 줄이 있으면 넣기는 조용히 버려진다
+    assert.deepEqual(fence(), { n: 1, g: g0 }, `[${label}] 공사 세대 표에 둘째 줄이 들어갔다`);
+    db.exec("INSERT OR REPLACE INTO migration_fence (id, generation) VALUES (1, 0)");
+    assert.deepEqual(fence(), { n: 1, g: g0 }, `[${label}] 덮어 넣기로 공사 세대가 되돌아갔다`);
+  }
+  // 12-d. 삭제 표식 장부 — 장벽 칸 셋은 모두 비거나 모두 차고, 세대는 늘기만 하고 장벽을 풀어도 남는다.
+  for (const [label, db] of [["migrations-ledger", fresh(lfiles.map((f) => readFileSync(path.join(LEDGER_DIR, f), "utf8")))],
+                             ["ledger-schema.sql", fresh([readFileSync(path.join(ROOT, "worker/ledger-schema.sql"), "utf8")])]]) {
+    const m = () => db.prepare("SELECT barrier_kind k, barrier_owner o, barrier_expires_at e, barrier_generation g FROM maintenance WHERE id = 1").get();
+    assert.deepEqual(m(), { k: null, o: null, e: null, g: 0 }, `[${label}] 장벽 칸의 처음 값이 비어 있지 않다`);
+    for (const half of ["barrier_kind = 'b'", "barrier_kind = 'b', barrier_owner = 'w'", "barrier_expires_at = 9"])
+      assert.throws(() => db.exec(`UPDATE maintenance SET ${half} WHERE id = 1`), /CHECK/,
+        `[${label}] 장벽 칸이 반쪽으로 찼다(${half})`);
+    db.exec("UPDATE maintenance SET barrier_kind = 'b', barrier_owner = 'w', barrier_expires_at = 9, barrier_generation = barrier_generation + 1 WHERE id = 1");
+    db.exec("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL, barrier_expires_at = NULL WHERE id = 1");
+    assert.equal(m().g, 1, `[${label}] 장벽을 풀었더니 세대 값이 사라졌다`);
+    assert.throws(() => db.exec("UPDATE maintenance SET barrier_generation = 0 WHERE id = 1"), /only increases/,
+      `[${label}] 장벽 세대가 줄었다`);
+    assert.throws(() => db.exec("DELETE FROM maintenance"), /only increases/,
+      `[${label}] 유지보수 줄이 지워졌다 — 다시 넣으면 장벽 세대가 0 으로 돌아간다`);
+    db.exec("INSERT OR REPLACE INTO maintenance (id, mode, epoch) VALUES (1, 'open', 1)");
+    assert.equal(m().g, 1, `[${label}] 덮어 넣기로 장벽 세대가 되돌아갔다`);
+    // 12-e. 열람 대장 — 회원 표 밖이라 외래키가 없고, 칸이 비면 거절한다.
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_list(admin_reads)").all(), [],
+      `[${label}] 열람 대장이 무엇인가를 참조한다 — 회원과 함께 지워지면 「누가 봤나」를 물을 수 없다`);
+    assert.throws(() => db.exec("INSERT INTO admin_reads (id,admin_name,subject_ref,access_from,action,key_check,reason) VALUES ('1','a','s','f','x','k','r')"),
+      /NOT NULL/, `[${label}] 열람 대장에 시각 없는 행이 들어갔다`);
+  }
+
   console.log(`test-migrations: 통과 — 주 ${files.length}개 · ledger ${lfiles.length}개 이전, `
-    + `각자 schema 와 같은 모양, 중복 정리, users CASCADE 전수, 활성 초대 코드 1개`);
+    + `각자 schema 와 같은 모양, 중복 정리, users CASCADE 전수, 활성 초대 코드 1개, 묶음 2 새 칸 약속(요약 겹침 · 새 표 연쇄 삭제 · 세대 늘기만 · 장벽 셋 함께)`);
 }

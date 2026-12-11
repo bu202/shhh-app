@@ -23,10 +23,19 @@ CREATE TABLE IF NOT EXISTS users (
   --    정지하면 세션도 함께 죽지만(같은 batch), 세션이 죽었다고 정지는 아니다.
   -- ⚠️ 이 칸을 늘리는 대신 상태 표를 만들지 않는다 — 값이 둘뿐이고 시각 하나면
   --    「언제부터」까지 답한다.
-  suspended_at      INTEGER
+  suspended_at      INTEGER,
+  -- 아래 여섯은 migration 0008(PWA-4 묶음 2 · 설계서 §5-3 ㄱ). ⛔ 원문을 두지 않는다 — 요약이나 암호화한 값만.
+  idv_subject_hmac  TEXT,     -- 본인확인 구분값의 열쇠 있는 요약. ⛔ 빈 문자열을 넣지 않는다(빈 문자열끼리는 부딪힌다)
+  idv_key_version   TEXT,
+  birthdate_enc     TEXT,
+  last_login_at     INTEGER,
+  provider_token_enc TEXT,
+  provider_token_key_version TEXT
 );
 -- 같은 제공자 계정이 두 번 가입되면 단어장이 갈라진다.
 CREATE UNIQUE INDEX IF NOT EXISTS users_provider ON users(provider, provider_subject);
+-- 같은 사람이 두 번 가입하는 것을 막는 자리(0008). 옛 행의 NULL 끼리는 안 부딪힌다.
+CREATE UNIQUE INDEX IF NOT EXISTS users_idv ON users(idv_subject_hmac);
 
 -- 세션. **원본 토큰을 저장하지 않는다** — DB 가 새도 남의 세션을 쓸 수 없어야 한다.
 CREATE TABLE IF NOT EXISTS sessions (
@@ -185,3 +194,42 @@ CREATE TABLE IF NOT EXISTS write_fence (
 --    두 값이 같아야 한다고 착각해 한쪽을 고치면, 고친 방향에 따라 새 배포가 통째로 막히거나
 --    (0 으로 맞추면) 기존 배포가 검증 없이 열린다(1 로 맞추면). 다른 것이 맞다.
 INSERT OR IGNORE INTO write_fence (id, epoch) VALUES (1, 1);
+
+-- ── migration 0009 · 0011 (PWA-4 묶음 2) — 설명은 각 migration 파일에 있다 ──
+CREATE TABLE IF NOT EXISTS app_handoff_tickets (
+  ticket_hash     TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  verifier_hash   TEXT NOT NULL,
+  session_version INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  consumed_at     INTEGER,
+  consumed_by     TEXT          -- 찍은 **그 요청**의 표식. ⛔ 시각이 아니다(설계서 검토 73)
+);
+CREATE INDEX IF NOT EXISTS app_handoff_expires ON app_handoff_tickets(expires_at);
+
+CREATE TABLE IF NOT EXISTS migration_fence (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO migration_fence (id, generation) VALUES (1, 0);
+CREATE TRIGGER IF NOT EXISTS migration_fence_no_decrease BEFORE UPDATE OF generation ON migration_fence
+  WHEN NEW.generation < OLD.generation
+  BEGIN SELECT RAISE(ABORT, 'migration_fence.generation only increases'); END;
+CREATE TRIGGER IF NOT EXISTS migration_fence_no_delete BEFORE DELETE ON migration_fence
+  BEGIN SELECT RAISE(ABORT, 'migration_fence.generation only increases'); END;
+CREATE TRIGGER IF NOT EXISTS migration_fence_no_reinsert BEFORE INSERT ON migration_fence
+  WHEN EXISTS (SELECT 1 FROM migration_fence)
+  BEGIN SELECT RAISE(IGNORE); END;
+
+CREATE TABLE IF NOT EXISTS idv_reverify_attempts (
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_version INTEGER NOT NULL,
+  purpose         TEXT NOT NULL,
+  attempt_hash    TEXT NOT NULL UNIQUE,   -- 시도 번호의 요약. 옛 번호로 늦게 온 요청은 여기서 안 맞아 0행이다
+  issued_at       INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  claimed_at      INTEGER,                -- 바깥을 부르기 전에 선점한 시각. 값이 있으면 소진된 것이다
+  state           TEXT NOT NULL,
+  PRIMARY KEY (user_id, session_version, purpose)
+);
+CREATE INDEX IF NOT EXISTS idv_reverify_expires ON idv_reverify_attempts(expires_at);

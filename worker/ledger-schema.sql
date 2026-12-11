@@ -48,9 +48,27 @@ CREATE TABLE IF NOT EXISTS maintenance (
   drained_at INTEGER,
   -- 진행 중인 전환의 id. **NULL 이 아니면 새 lease 를 내주지 않는다**(전환 1단계).
   -- 두 DB 에 걸친 전환은 한 문장으로 못 하므로, 먼저 문을 닫고 나서 옮긴다.
-  pending_transition TEXT
+  pending_transition TEXT,
+  -- 아래 넷은 ledger migration 0007(PWA-4 묶음 2 · 설계서 §9-2 ㄹ). 종류 · 주인 · 만료 시각은 모두 비거나 모두 찬다.
+  barrier_kind       TEXT,
+  barrier_owner      TEXT,
+  barrier_expires_at INTEGER,
+  -- 늘기만 하고 장벽을 푼 뒤에도 남는다(아래 트리거).
+  barrier_generation INTEGER NOT NULL DEFAULT 0,
+  CHECK ((barrier_kind IS NULL) = (barrier_owner IS NULL) AND (barrier_kind IS NULL) = (barrier_expires_at IS NULL))
 );
 INSERT OR IGNORE INTO maintenance (id, mode, epoch) VALUES (1, 'open', 1);
+-- 처음 줄을 넣은 **뒤에** 건다 — 세대를 줄이는 고치기 · 줄 지우기는 거절하고, 줄이 있는데 넣으면 조용히 버린다
+-- (지웠다 다시 넣거나 덮어 넣어 세대를 되돌리는 길을 막는다).
+CREATE TRIGGER IF NOT EXISTS maintenance_barrier_generation_no_decrease
+  BEFORE UPDATE OF barrier_generation ON maintenance
+  WHEN NEW.barrier_generation < OLD.barrier_generation
+  BEGIN SELECT RAISE(ABORT, 'maintenance.barrier_generation only increases'); END;
+CREATE TRIGGER IF NOT EXISTS maintenance_no_delete BEFORE DELETE ON maintenance
+  BEGIN SELECT RAISE(ABORT, 'maintenance.barrier_generation only increases'); END;
+CREATE TRIGGER IF NOT EXISTS maintenance_no_reinsert BEFORE INSERT ON maintenance
+  WHEN EXISTS (SELECT 1 FROM maintenance)
+  BEGIN SELECT RAISE(IGNORE); END;
 
 -- 진행 중인 작업의 임차증.
 --
@@ -245,3 +263,16 @@ CREATE TABLE IF NOT EXISTS backups (
 );
 -- 표식 삭제 판정이 매번 훑는 인덱스. 막는 행만 빠르게 찾는다.
 CREATE INDEX IF NOT EXISTS backups_blocking ON backups(deleted_at, snapshot_at);
+
+-- ── ledger migration 0006 (PWA-4 묶음 2) — 설명은 그 migration 파일에 있다 ──
+CREATE TABLE IF NOT EXISTS admin_reads (
+  id          TEXT PRIMARY KEY,
+  admin_name  TEXT NOT NULL,
+  subject_ref TEXT NOT NULL,
+  access_from TEXT NOT NULL,
+  action      TEXT NOT NULL,
+  key_check   TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  read_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS admin_reads_at ON admin_reads(read_at);
