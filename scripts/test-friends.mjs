@@ -136,12 +136,12 @@ const call = async (env, token, path, method = "GET", body, extra = {}) => {
 
   // 5. 수락 전에는 단어장이 안 보인다 — **양쪽 어느 방향으로도.**
   //    관계가 행 하나라 "한쪽만 친구" 라는 상태가 아예 없다(KV 시절엔 그 반쪽을 따로 막아야 했다).
-  assert.equal((await c(B.token, "/friends/" + A.uid + "/book")).status, 403, "수락 전인데 단어장이 보인다");
-  assert.equal((await c(A.token, "/friends/" + B.uid + "/book")).status, 403, "요청 받은 쪽이 먼저 들여다본다");
+  assert.equal((await c(B.token, "/friends/" + A.uid + "/book")).status, 404, "수락 전인데 단어장이 보인다");
+  assert.equal((await c(A.token, "/friends/" + B.uid + "/book")).status, 404, "요청 받은 쪽이 먼저 들여다본다");
 
   // 6. 받지도 않은 요청을 수락할 수 없다 — C 가 임의로 A 를 친구로 만들면
   //    A 는 보낸 적 없는 사람에게 단어장이 보이게 된다.
-  assert.equal((await c(C.token, "/friends/" + A.uid, "PUT")).status, 400, "받은 적 없는 요청이 수락됐다");
+  assert.equal((await c(C.token, "/friends/" + A.uid, "PUT")).status, 404, "받은 적 없는 요청이 수락됐다");
 
   // 7. A 가 수락 → 양쪽 다 친구. 행 하나를 바꾸므로 한쪽만 되는 일이 없다.
   await c(A.token, "/friends/" + B.uid, "PUT");
@@ -163,7 +163,7 @@ const call = async (env, token, path, method = "GET", body, extra = {}) => {
   await c(A.token, "/friends/" + B.uid, "DELETE");
   assert.deepEqual((await c(A.token, "/friends")).body.friends, []);
   assert.deepEqual((await c(B.token, "/friends")).body.friends, [], "끊었는데 상대 목록에 남았다");
-  assert.equal((await c(B.token, "/friends/" + A.uid + "/book")).status, 403, "끊었는데 단어장이 보인다");
+  assert.equal((await c(B.token, "/friends/" + A.uid + "/book")).status, 404, "끊었는데 단어장이 보인다");
 
   // 11. 서로 링크를 주고받으면 수락을 기다리지 않고 맺어진다.
   //     (둘 다 "수락 대기"로 멈춰 있으면 사용자는 뭘 눌러야 할지 모른다)
@@ -743,8 +743,8 @@ function befriend(env, a, b, status = "accepted") {
   assert.equal(env.DB._db.prepare("SELECT status FROM friendships").get().status, "pending",
     "수락이 실패했는데 관계가 바뀌었다");
   // 62. 그 상태에서 **어느 쪽도** 상대 단어장을 못 읽는다.
-  assert.equal((await call(env, A.token, "/friends/" + B.uid + "/book")).status, 403, "실패한 수락으로 단어장이 열렸다");
-  assert.equal((await call(env, B.token, "/friends/" + A.uid + "/book")).status, 403, "요청한 쪽이 단어장을 읽었다");
+  assert.equal((await call(env, A.token, "/friends/" + B.uid + "/book")).status, 404, "실패한 수락으로 단어장이 열렸다");
+  assert.equal((await call(env, B.token, "/friends/" + A.uid + "/book")).status, 404, "요청한 쪽이 단어장을 읽었다");
   // 63. 다시 수락하면 정상적으로 된다(앞의 실패가 상태를 망가뜨리지 않았다).
   assert.equal((await call(env, A.token, "/friends/" + B.uid, "PUT")).status, 200, "재시도 수락이 안 된다");
   assert.equal((await call(env, B.token, "/friends/" + A.uid + "/book")).status, 200, "수락했는데 단어장이 안 열린다");
@@ -936,11 +936,12 @@ function befriend(env, a, b, status = "accepted") {
   //     막는 것은 UPDATE 문 안의 조건뿐이다.
   const r = await call(env, V.token, "/friends/" + W.uid, "PUT");
   assert.equal(r.status, 429, "상한을 넘겨 수락됐다");
-  assert.match(r.body.error, /너무 많아요/, "상한인데 '받은 요청이 아니에요'라고 말한다");
-  // 79. 상한 때문이 아니라 **정말 없는 요청**은 여전히 400 이다(문구가 뒤바뀌면 안 된다).
+  assert.match(r.body.error, /너무 많아요/, "상한인데 '처리할 수 없어요'라고 말한다");
+  // 79. 상한 때문이 아니라 **정말 없는 요청**은 여전히 「안 되는 요청」 한 답이다(문구가 뒤바뀌면 안 된다).
+  //     ⚠️ 당시 사실: 2026-12-11 전에는 400 「받은 요청이 아니에요」였다 — 이제 404 한 답이다(설계서 §14-0).
   const env2 = makeEnv();
   const P = await signUp(env2, "kakao", "P"), Q = await signUp(env2, "kakao", "Q");
-  assert.equal((await call(env2, P.token, "/friends/" + Q.uid, "PUT")).status, 400, "없는 요청이 429 로 나갔다");
+  assert.equal((await call(env2, P.token, "/friends/" + Q.uid, "PUT")).status, 404, "없는 요청이 429 로 나갔다");
 }
 
 // ══ 19. 죽은 세션 행이 쌓이지 않는다 ══════════════════════════════════════

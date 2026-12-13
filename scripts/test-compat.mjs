@@ -18,9 +18,12 @@ import "./_workers-shim.mjs";
 import assert from "node:assert";
 import worker, {
   BUILD_HEADER, compatMode, routeTable, createAccountWithPolicy, newSession, makeState,
+  ERROR_CODES, withCode, AUTH_FAIL,
 } from "../worker/index.js";
 import { BUILD_ID } from "../worker/build-id.js";
 import { makeD1, makeLedger, asRequest } from "./_d1.mjs";
+import fs from "node:fs";
+import { extractErrorSites, siteKey } from "./_error-sites.mjs";
 
 const ORIGIN = "https://app.test";
 const KEY32 = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 11)).toString("base64url");
@@ -275,5 +278,150 @@ const ledgerWrites = (env) =>
   }
 }
 
+// ── C10. 실패 답의 기계용 이름표 (2026-12-11 · PWA-4 묶음 3 · 설계서 §6-3 · 명세 126~128 · 140) ──
+// 실패 답은 `{ error, code }` 다. 앱은 `code` 만 보고, 웹 화면은 `error` 문장을 그대로 띄운다.
+// ⛔ **손으로 센 목록을 원본으로 삼지 않는다**([R-ERR-10]) — 실패 답 자리를 소스에서 기계로 뽑고
+//    (`scripts/_error-sites.mjs`), 이름표 값은 설계 표에서 기계로 뽑아 대조한다.
+// ⚠️ 「한 이름표는 한 뜻」(명세 127)은 뜻을 기계가 판정할 수 없어 여기서 재지 않는다 — 한 문장에
+//    이름표가 둘 붙지 않는다는 것만 표의 모양(문장이 열쇠)으로 보장된다.
+{
+  const src = fs.readFileSync(new URL("../worker/index.js", import.meta.url), "utf8");
+  const design = fs.readFileSync(new URL("../docs/PWA3_SHARED_API_DESIGN.md", import.meta.url), "utf8")
+    .split("\n");
+  const base = JSON.parse(fs.readFileSync(
+    new URL("./fixtures/error-sites-baseline.json", import.meta.url), "utf8")).sites;
+  const now = extractErrorSites(src);
+
+  // ── 설계 표에서 이름표 · 문장 · 「말해도 되나」를 뽑는다(R-ERR-4 가 정한 원본 자리) ──
+  const sec = (head) => {
+    const a = design.findIndex((l) => l.startsWith(head));
+    assert.ok(a >= 0, t(`C10: 설계서에서 「${head}」 절을 못 찾았다 — 검사기가 낡았다`));
+    const lvl = head.match(/^#+/)[0].length;
+    const b = design.findIndex((l, i) => i > a && /^#+ /.test(l) && l.match(/^#+/)[0].length <= lvl);
+    return design.slice(a, b < 0 ? undefined : b);
+  };
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const rows = [];   // { label, sentence?, say? }
+  for (const part of [sec("### 6-3."), sec("#### ㄴ. §6 — 이름표"), sec("### 29-1.")]) {
+    for (let i = 0; i + 1 < part.length; i++) {
+      if (!part[i].startsWith("|") || !/^\|\s*-/.test(part[i + 1])) continue;
+      const h = cells(part[i]);
+      const li = h.findIndex((c) => c.includes("이름표"));
+      if (li < 0) continue;
+      const si = h.findIndex((c) => c.includes("사람에게 보이는 문장"));
+      const yi = h.findIndex((c) => c.includes("말해도 되나"));
+      for (let j = i + 2; j < part.length && part[j].startsWith("|"); j++) {
+        const c = cells(part[j]);
+        const lab = (c[li] || "").match(/`([a-z_]+)`/);
+        if (!lab) continue;
+        rows.push({ label: lab[1], sentence: si >= 0 ? c[si] : undefined,
+          say: yi >= 0 ? (/×/.test(c[yi]) ? "×" : /○/.test(c[yi]) ? "○" : undefined) : undefined });
+      }
+    }
+  }
+  const labels = new Set(rows.map((r) => r.label));
+  assert.ok(labels.size >= 40, t(`C10: 설계 표에서 이름표를 ${labels.size}개밖에 못 뽑았다 — 검사기가 낡았다`));
+  const secret = new Set(rows.filter((r) => r.say === "×").map((r) => r.label));
+  assert.ok(secret.has("not_actionable") && secret.has("internal"),
+    t("C10: 설계 표의 「말해도 되나 ×」를 못 읽었다 — 검사기가 낡았다"));
+
+  // a. 이름표는 소문자와 밑줄뿐이고(126c) 전부 설계 표에 있다(126e).
+  const literalCodes = [...src.matchAll(/\bcode: "([^"]*)"/g)].map((m) => m[1]);
+  for (const c of [...Object.values(ERROR_CODES), ...literalCodes]) {
+    assert.match(c, /^[a-z_]+$/, t(`C10: 이름표 「${c}」가 소문자 · 밑줄 모양이 아니다`));
+    assert.ok(labels.has(c), t(`C10: 이름표 「${c}」가 설계 표에 없다 — 지어낸 이름표다`));
+  }
+  // b. 설계 표가 문장과 이름표를 짝지어 둔 줄은 그 짝 그대로다(문장이 같으면 이름표도 같다).
+  //    ⚠️ 콜백 쪽 426 의 문장 하나는 설계 표에 없다 — 같은 뜻(오래된 판)이라 같은 이름표다.
+  const NOT_IN_DESIGN = new Set(["앱이 오래된 판이에요. 새로고침하거나 앱을 다시 열어 주세요"]);
+  for (const [sen, code] of Object.entries(ERROR_CODES)) {
+    const hit = rows.filter((r) => r.sentence === sen);
+    if (NOT_IN_DESIGN.has(sen)) { assert.equal(hit.length, 0, t(`C10: 「${sen}」가 이제 설계 표에 있다 — 예외를 지운다`)); continue; }
+    assert.ok(hit.length > 0, t(`C10: 문장 「${sen}」가 설계 표에 없다`));
+    for (const r of hit) assert.equal(code, r.label, t(`C10: 「${sen}」의 이름표가 설계 표(${r.label})와 다르다: ${code}`));
+  }
+
+  // c. 실패 답 자리마다 이름표가 붙는다(126) — 문장을 직접 적은 자리는 표에 있어야 하고,
+  //    문장을 변수로 넘기는 자리는 아는 둘뿐이어야 한다(새 간접 자리가 생기면 여기서 멈춘다).
+  const indirect = [];
+  for (const s of now) {
+    const lit = s.error.match(/^"([^"]*)"$/);
+    if (!lit) { indirect.push(s.error); continue; }
+    if (s.keys.includes("code")) continue;
+    assert.ok(ERROR_CODES[lit[1]], t(`C10: 실패 답 「${lit[1]}」(${s.status})에 이름표가 없다`));
+  }
+  assert.deepEqual(indirect.sort(), ["f.m", "msg"], t(`C10: 모르는 간접 실패 답 자리가 있다: ${indirect}`));
+  for (const [k, f] of Object.entries(AUTH_FAIL))
+    assert.ok(ERROR_CODES[f.m], t(`C10: 콜백 실패 「${k}」에 이름표가 없다`));
+
+  // d. 기준값과 비교해 바뀐 것은 예상한 것뿐이다(126b · 126d) — 문장 · 숫자 · 칸은 그대로이고,
+  //    바뀌는 것은 친구 세 자리(설계서 §14-0)와 직접 이름표를 적은 콜백 정지 답 하나다.
+  const count = (list) => list.reduce((m, s) => m.set(siteKey(s), (m.get(siteKey(s)) || 0) + 1), new Map());
+  const want = count(base);
+  const take = (k) => { assert.ok(want.get(k) > 0, t(`C10: 기준값에 없는 예상 변경 「${k}」 — 기준값이 낡았다`)); want.set(k, want.get(k) - 1); };
+  take('403|"친구가 아니에요"|error'); take('400|"받은 요청이 아니에요"|error'); take('404|"친구가 아니에요"|error');
+  take('403|"처리정지 중인 계정이에요"|error,suspended');
+  // 세 자리는 한 함수(`notActionable`)를 부르므로 답을 만드는 자리는 하나다 — 세 갈래가 그 한
+  //    자리를 지나는지는 아래 g 가 실제 요청으로 잰다.
+  want.set('404|"그 요청은 처리할 수 없어요"|error', 1);
+  want.set('403|"처리정지 중인 계정이에요"|code,error,suspended', 1);
+  const got = count(now);
+  const diff = [...new Set([...want.keys(), ...got.keys()])]
+    .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);
+  assert.deepEqual(diff, [], t(`C10: 실패 답이 기준값과 다르다 — 문장 · 숫자 · 칸을 바꿨다:\n  ${diff.join("\n  ")}`));
+
+  // e. 이름표를 붙이는 한 자리는 칸 하나만 더한다(126d) — 값은 그대로, 직접 적은 값이 이긴다.
+  const sample = { error: "다른 기기에서 먼저 저장했어요", conflict: true, master: 1 };
+  assert.deepEqual(withCode(sample), { ...sample, code: "version_conflict" }, t("C10: 이름표 말고 칸 · 값이 바뀌었다"));
+  assert.deepEqual(withCode({ ok: true }), { ok: true }, t("C10: 성공 답에 이름표를 붙였다"));
+  assert.equal(withCode({ error: "처리정지 중인 계정이에요", code: "suspended_resume" }).code, "suspended_resume",
+    t("C10: 자리에서 직접 적은 이름표를 표가 덮었다"));
+
+  // f. 「말해도 되나 ×」인 답에는 자세한 이유가 없다(128) — 문장 · 이름표 말고 칸이 없다.
+  for (const s of now) {
+    const lit = s.error.match(/^"([^"]*)"$/);
+    const code = lit && ERROR_CODES[lit[1]];
+    if (code && secret.has(code))
+      assert.deepEqual(s.keys.filter((k) => k !== "code"), ["error"], t(`C10: × 이름표 「${code}」 답에 칸이 더 실렸다: ${s.keys}`));
+  }
+  for (const [k, f] of Object.entries(AUTH_FAIL))
+    if (secret.has(ERROR_CODES[f.m])) assert.ok(!f.extra, t(`C10: × 콜백 실패 「${k}」에 칸이 더 실렸다`));
+
+  // g. 실제로 나가는 답에 실린다 — 로그인 없음 · 옛 판 · 친구 세 자리.
+  const env = makeEnv();
+  const noAuth = await (await call(env, "/book")).json();
+  assert.deepEqual(noAuth, { error: "로그인이 필요해요", code: "auth_required" }, t(`C10: 로그인 없는 답이 ${JSON.stringify(noAuth)} 다`));
+  const old = await call(env, "/book", { build: "v1-old" });
+  const od = await old.json();
+  assert.equal(od.code, "client_outdated", t(`C10: 옛 판 답의 이름표가 ${od.code} 다`));
+  assert.deepEqual(Object.keys(od).sort(), ["build", "code", "error", "updateRequired"], t("C10: 옛 판 답의 칸이 바뀌었다"));
+
+  const A = await mkUser(env), B = await mkUser(env);
+  const logs = [];
+  const orig = console.log;
+  console.log = (...a) => { if (a[0] === "[friends] not_actionable") logs.push(a[1]); else orig(...a); };
+  let three;
+  try {
+    three = [
+      await call(env, "/friends/" + B.uid + "/book", { token: A.token }),
+      await call(env, "/friends/" + B.uid, { method: "PUT", token: A.token }),
+      await call(env, "/friends/" + B.uid, { method: "DELETE", token: A.token }),
+    ];
+  } finally { console.log = orig; }
+  const texts = await Promise.all(three.map((r) => r.text()));
+  for (const r of three) assert.equal(r.status, 404, t(`C10: 친구 쪽 「안 되는 요청」이 ${r.status} 다 — 세 숫자가 같아야 한다`));
+  assert.deepEqual(JSON.parse(texts[0]), { error: "그 요청은 처리할 수 없어요", code: "not_actionable" },
+    t(`C10: 합친 답이 설계 계약과 다르다: ${texts[0]}`));
+  assert.ok(texts.every((x) => x === texts[0]), t("C10: ★ 친구 세 자리의 답이 글자까지 같지 않다 — 그 차이가 누출이다"));
+  assert.deepEqual(logs, ["not_friend", "request_not_found", "not_friend"], t(`C10: 진짜 이유가 기록에 갈라 남지 않았다: ${logs}`));
+  // 그 옛 문장 · 옛 이름표를 견주는 화면 자리가 0 이다(140b).
+  for (const f of fs.readdirSync(new URL("../js/", import.meta.url)).filter((x) => x.endsWith(".js"))) {
+    const js = fs.readFileSync(new URL("../js/" + f, import.meta.url), "utf8");
+    assert.doesNotMatch(js, /친구가 아니에요|받은 요청이 아니에요|not_friend|request_not_found/,
+      t(`C10: js/${f} 가 옛 친구 문장 · 옛 이름표를 본다`));
+  }
+}
+
 console.log(`test-compat: ${n}개 통과 — 계정 API·가입·로그인 시작·콜백의 빌드 계약 · `
-  + `DB 접근 앞에서 거절 · 정적/상태/정책은 열림 · 라우트 표 전수 · 빌드는 인증이 아니다`);
+  + `DB 접근 앞에서 거절 · 정적/상태/정책은 열림 · 라우트 표 전수 · 빌드는 인증이 아니다 · `
+  + `실패 답의 기계용 이름표 · 친구 쪽 한 답`);

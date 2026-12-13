@@ -341,7 +341,7 @@ await T("친구 거절 401 — 세션 만료로 화면이 로그아웃된다", a
 await T("친구 끊기 404 — 이미 없는 관계는 목록에서도 지운다", async () => {
   const c = await boot();
   const box = openFriends(c);
-  c.setRoutes((m, p) => (m === "DELETE" && p === "/friends/u2" ? { status: 404, body: { error: "친구가 아니에요" } } : defaultRoutes(m, p)));
+  c.setRoutes((m, p) => (m === "DELETE" && p === "/friends/u2" ? { status: 404, body: { error: "그 요청은 처리할 수 없어요", code: "not_actionable" } } : defaultRoutes(m, p)));
   findText(box, "끊기").click();
   await tick(12);
   assert.ok(!allText(c.document.getElementById("friends")).includes("친구1"),

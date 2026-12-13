@@ -238,11 +238,11 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
     const raw = JSON.stringify(list);
     assert.ok(!raw.includes("비의별명"), t("E2-1-b: ⛔ 응답 어딘가에 별명이 남았다"));
   }
-  // -- c. 단어장도 열리지 않는다. **응답은 「친구가 아니에요」와 같다** —
+  // -- c. 단어장도 열리지 않는다. **응답은 친구가 아닐 때의 답과 같다**(2026-12-11 · 404 한 답 · 설계서 §14-0) —
   //       「정지했다」는 사실 자체가 그 사람에 관한 정보라 친구에게도 알리지 않는다.
   {
     const bk = await req(env, `/friends/${B.uid}/book`, { token: A.token });
-    assert.equal(bk.status, 403, t("E2-1-c: ⛔ 정지된 친구의 단어장이 열린다"));
+    assert.equal(bk.status, 404, t("E2-1-c: ⛔ 정지된 친구의 단어장이 열린다"));
     const txt = await bk.text();
     assert.ok(!/정지|suspend/i.test(txt), t("E2-1-c: 상대의 정지 사실을 친구에게 알린다"));
     assert.ok(!txt.includes("사랑"), t("E2-1-c: ⛔ 단어가 실려 나갔다"));

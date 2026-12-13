@@ -144,13 +144,88 @@ const cors = (env, req) => {
 // ⚠️ **인코딩을 반드시 선언한다**(2026-09-01). `application/json` 만 적으면 본문을 화면에
 //    그리는 브라우저가 지역 기본 인코딩으로 디코딩해 **한국어가 깨진다** — iOS Safari 에서
 //    라이브의 `/api/login/naver` 응답이 실제로 그렇게 나왔다. 값의 원본은 이 한 자리다.
+//
+// ── 실패 답의 기계용 이름표 (2026-12-11 · PWA-4 묶음 3 · 설계서 §6-3 · 규칙 [R-ERR-1]) ──
+// 실패 답은 `{ error, code }` 다. 한국어 문장(`error`)은 웹 화면이 그대로 보여 주고, 앱은
+// `code` 만 보고 판단한다 — 문장을 보고 판단하면 글자를 고치는 순간 깨진다.
+// 이름표는 **문장에서 정한다**: 설계 표가 문장과 이름표를 한 줄에 짝지어 두었고, 실패 답은
+// 전부 `json()` 을 지나므로 여기 한 자리에서 붙이면 빠지는 자리가 없다. 자리마다 따로 적으면
+// 쉰 군데 넘게 손으로 붙여야 하고 하나만 빠져도 모른다.
+// ⚠️ **같은 문장인데 뜻이 다른 자리**는 그 자리에서 `code` 를 직접 적는다 — 직접 적은 값이 이긴다
+//    (예: 콜백의 정지 답은 재개 쪽지를 함께 심으므로 `suspended_resume` 이다 · 설계서 §6-3 ㅁ).
+// ⚠️ 여기 없는 문장을 새로 내면 `code` 가 빠진 채 나간다 — `test-compat` 이 소스에서 실패 답을
+//    전부 뽑아 이 표와 대조하므로 그 자리에서 실패한다. 이름표 값은 설계 표에 있는 것만 쓴다.
+export const ERROR_CODES = Object.freeze({
+  "잠시 뒤에 다시 시도해 주세요": "rate_limited",
+  "계정 기능이 아직 열리지 않았어요": "account_disabled",
+  "앱이 오래된 판이에요. 새로고침하거나 앱을 다시 열어 주세요": "client_outdated",
+  "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요": "client_outdated",
+  "이 주소에서는 계정 기능을 쓸 수 없어요": "origin_not_allowed",
+  "로그인이 필요해요": "auth_required",
+  "잠시 점검 중이에요": "maintenance",
+  "잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요": "maintenance_retry",
+  "잠시 점검 중이에요. 조금 뒤에 다시 열어주세요": "maintenance_read",
+  "처리정지 중인 계정이에요": "suspended",
+  "처리정지 중인 계정이에요. 다시 시작하시려면 로그인해 주세요": "suspended_resume",
+  "잠시 문제가 생겼어요": "internal",
+  "안 되는 요청이에요": "bad_request",
+  "허용되지 않은 요청이에요": "forbidden",
+  "허용되지 않은 주소예요": "origin_forbidden",
+  "그런 로그인 방식이 없어요": "provider_unknown",
+  "회원가입이 아직 준비되지 않았어요": "signup_disabled",
+  "필수 항목을 확인해 주세요": "policy_missing",
+  "약관이 새로 바뀌었어요. 앱을 새로고침해 주세요": "policy_changed_refresh",
+  "약관이 새로 바뀌었어요. 다시 가입해 주세요": "policy_changed_signup",
+  "사람 확인이 필요해요. 다시 시도해 주세요": "human_check_required",
+  "사람 확인이 필요해요. 다시 가입해 주세요.": "human_check_required_signup",
+  "로그인 상태가 바뀌었어요. 다시 로그인해 주세요": "session_stale",
+  "다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요": "account_changed",
+  "형식이 올바르지 않아요": "bad_format",
+  "다른 기기에서 먼저 저장했어요": "version_conflict",
+  "지금은 계정을 지울 수 없어요. 잠시 뒤에 다시 시도해 주세요": "delete_unavailable",
+  "계정을 지우지 못했어요. 다시 시도해 주세요": "delete_failed",
+  "재개 요청이 만료됐어요. 다시 로그인해 주세요": "resume_expired",
+  "지금은 재개할 수 없어요. 잠시 뒤에 다시 시도해 주세요": "resume_unavailable",
+  "초대 링크가 만료됐거나 잘못됐어요": "invite_invalid",
+  "자기 자신은 추가할 수 없어요": "self_not_allowed",
+  "친구가 너무 많아요": "friend_limit",
+  "잘못된 주소예요": "bad_path",
+  "그 요청은 처리할 수 없어요": "not_actionable",
+  "로그인 요청이 만료됐어요. 다시 눌러 주세요.": "login_state_expired",
+  "이 기기에서 시작한 로그인이 아니에요. 앱에서 다시 로그인해 주세요.": "login_device_mismatch",
+  "로그인이 아직 준비되지 않았어요": "login_disabled",
+  "지금은 로그인할 수 없어요": "login_unavailable",
+  "취소됐어요": "login_canceled",
+  // ⚠️ 설계는 이 답을 둘로 가른다(정상 거절 400 `login_failed` · 잠깐 안 됨 502 `login_retry` ·
+  //    [R-PROV-4]). 지금은 둘이 한 답(502)이고 가르는 것은 뒤 묶음 몫이다 — 이 묶음은 숫자를
+  //    안 바꾸므로 지금 문장의 이름표만 붙인다.
+  "로그인에 실패했어요": "login_failed",
+  "아직 가입하지 않으셨어요": "signup_required",
+  // ⚠️ 문장은 옛 판이다 — 새 문장으로 바꾸는 것은 묶음 4 다([R-ERR-8] · 계획 §7).
+  "이미 처리된 가입 요청이에요. 다시 시작해 주세요": "signup_state_used",
+  "가입에 실패했어요": "signup_failed",
+});
+export const withCode = (body) =>
+  body && typeof body.error === "string" && body.code === undefined
+    ? { ...body, code: ERROR_CODES[body.error] } : body;
+
 const json = (env, req, body, status = 200, extra) =>
-  new Response(JSON.stringify(body), {
+  new Response(JSON.stringify(withCode(body)), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", ...cors(env, req), ...extra } });
 
 // 리다이렉트도 우리가 만든다. `Response.redirect` 는 헤더를 못 얹는데, 이 응답의 Location 에는
 // **세션 토큰이 실려 있어서** no-store 가 가장 필요한 자리다.
+// **친구 쪽의 「안 되는 요청」은 한 답이다** (2026-12-11 · PWA-4 묶음 3 · 설계서 §14-0 · [R-NA-1]).
+// 친구가 아님 · 받은 요청이 아님은 전에 403 · 400 · 404 세 숫자로 갈려 나갔고, **그 차이 자체가
+// 누출**이었다(상대와의 관계를 숫자로 엿볼 수 있다). 바깥으로는 문장 · 이름표 · 숫자 · 칸이
+// 글자까지 같은 한 답만 나가고, 진짜 이유는 우리 기록에만 갈라 남긴다(명세 140 · 140a).
+// ⛔ 다른 칸을 더 싣지 않는다 — 칸의 개수가 다르면 그것이 누출이다.
+const notActionable = (env, req, why) => {
+  console.log("[friends] not_actionable", why);
+  return json(env, req, { error: "그 요청은 처리할 수 없어요" }, 404);
+};
+
 const redir = (url) => new Response(null, { status: 302, headers: { Location: url, ...SEC } });
 
 const creds = (env, provider) => ({
@@ -2363,7 +2438,7 @@ async function route(req, env, rc) {
 
         if (r.kind === "suspended") {
           const res = viaApp
-            ? json(env, req, { error: "처리정지 중인 계정이에요", suspended: true }, 403)
+            ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
             : redir(r.back + "#login=suspended");
           res.headers.append("Set-Cookie", setResumeCookie(r.resumeTicket));
           res.headers.append("Set-Cookie", clearTxn());
@@ -2926,7 +3001,7 @@ async function route(req, env, rc) {
           // ⚠️ **정지된 상대의 단어장은 열리지 않는다**(2026-08-26). 조건을 조인 안에 둔다 —
           //    읽고 나서 거르면 그 사이의 정지가 창을 빠져나가고, 무엇보다 거르는 것을
           //    한 자리라도 빠뜨리면 방침이 거짓이 된다.
-          //    응답은 「친구가 아니에요」와 **같다** — 상대가 정지했다는 사실 자체가
+          //    응답은 「친구가 아닐 때」와 **같다** — 상대가 정지했다는 사실 자체가
           //    그 사람에 관한 정보라, 친구에게도 알리지 않는다.
           const row = await env.DB.prepare(
             `SELECT b.words AS words, b.nickname AS name FROM friendships f
@@ -2936,7 +3011,7 @@ async function route(req, env, rc) {
                 AND ((f.requester_id = ?1 AND f.addressee_id = ?2)
                   OR (f.requester_id = ?2 AND f.addressee_id = ?1))
                 AND {FENCE}`).bind(uid, other).first();
-          if (!row) return json(env, req, { error: "친구가 아니에요" }, 403);
+          if (!row) return notActionable(env, req, "not_friend");
           let words = [];
           try { words = JSON.parse(row.words || "[]") || []; } catch { /* 깨진 행은 빈 단어장 */ }
           return json(env, req, { uid: other, name: row.name || "", words });
@@ -2966,7 +3041,7 @@ async function route(req, env, rc) {
               .bind(uid).first();
             return cnt.n >= MAX_FRIENDS
               ? json(env, req, { error: "친구가 너무 많아요" }, 429)
-              : json(env, req, { error: "받은 요청이 아니에요" }, 400);
+              : notActionable(env, req, "request_not_found");
           }
           return json(env, req, { state: "ok", friend: await briefOne(env, other, true) });
         }
@@ -2979,7 +3054,7 @@ async function route(req, env, rc) {
               WHERE ((requester_id = ?1 AND addressee_id = ?2) OR (requester_id = ?2 AND addressee_id = ?1))
                 AND {FENCE}`)
             .bind(uid, other).run();
-          if (!r.meta || r.meta.changes === 0) return json(env, req, { error: "친구가 아니에요" }, 404);
+          if (!r.meta || r.meta.changes === 0) return notActionable(env, req, "not_friend");
           return json(env, req, { ok: true });
         }
       }

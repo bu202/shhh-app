@@ -1,0 +1,418 @@
+{
+ "note": "PWA-4 묶음 3 전의 실패 답 기준값. scripts/_error-sites.mjs 로 worker/index.js 에서 뽑았다. 손으로 고치지 않는다 — 바꾸는 것이 맞으면 test-compat 의 예상 변경 목록에 적는다.",
+ "source": "cafa361:worker/index.js",
+ "sites": [
+  {
+   "status": "429",
+   "error": "\"잠시 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"계정 기능이 아직 열리지 않았어요\"",
+   "keys": [
+    "error",
+    "mode"
+   ]
+  },
+  {
+   "status": "426",
+   "error": "msg",
+   "keys": [
+    "build",
+    "error",
+    "updateRequired"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"이 주소에서는 계정 기능을 쓸 수 없어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요. 조금 뒤에 다시 열어주세요\"",
+   "keys": [
+    "error",
+    "mode"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요\"",
+   "keys": [
+    "error",
+    "mode"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요. 조금 뒤에 다시 열어주세요\"",
+   "keys": [
+    "error",
+    "mode"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"처리정지 중인 계정이에요. 다시 시작하시려면 로그인해 주세요\"",
+   "keys": [
+    "error",
+    "suspended"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "500",
+   "error": "\"잠시 문제가 생겼어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "405",
+   "error": "\"안 되는 요청이에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"허용되지 않은 요청이에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"그런 로그인 방식이 없어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"회원가입이 아직 준비되지 않았어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"필수 항목을 확인해 주세요\"",
+   "keys": [
+    "error",
+    "needed"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"약관이 새로 바뀌었어요. 앱을 새로고침해 주세요\"",
+   "keys": [
+    "error",
+    "policyStale",
+    "pv"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"허용되지 않은 주소예요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"사람 확인이 필요해요. 다시 시도해 주세요\"",
+   "keys": [
+    "error",
+    "humanCheck"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"회원가입이 아직 준비되지 않았어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "426",
+   "error": "\"앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요\"",
+   "keys": [
+    "build",
+    "error",
+    "updateRequired"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"처리정지 중인 계정이에요\"",
+   "keys": [
+    "error",
+    "suspended"
+   ]
+  },
+  {
+   "status": "f.s",
+   "error": "f.m",
+   "keys": [
+    "...f.extra",
+    "error"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"로그인 상태가 바뀌었어요. 다시 로그인해 주세요\"",
+   "keys": [
+    "error",
+    "raced"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"허용되지 않은 요청이에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"처리정지 중인 계정이에요. 다시 시작하시려면 로그인해 주세요\"",
+   "keys": [
+    "error",
+    "suspended"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요\"",
+   "keys": [
+    "accountChanged",
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"형식이 올바르지 않아요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"다른 기기에서 먼저 저장했어요\"",
+   "keys": [
+    "...(await getBook(env, uid))",
+    "conflict",
+    "error",
+    "master",
+    "pro"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"다른 기기에서 먼저 저장했어요\"",
+   "keys": [
+    "...(await getBook(env, uid))",
+    "conflict",
+    "error",
+    "master",
+    "pro"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"지금은 계정을 지울 수 없어요. 잠시 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "500",
+   "error": "\"계정을 지우지 못했어요. 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"재개 요청이 만료됐어요. 다시 로그인해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "503",
+   "error": "\"지금은 재개할 수 없어요. 잠시 뒤에 다시 시도해 주세요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "409",
+   "error": "\"로그인 상태가 바뀌었어요. 다시 로그인해 주세요\"",
+   "keys": [
+    "error",
+    "raced"
+   ]
+  },
+  {
+   "status": "401",
+   "error": "\"로그인이 필요해요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "404",
+   "error": "\"초대 링크가 만료됐거나 잘못됐어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"자기 자신은 추가할 수 없어요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "429",
+   "error": "\"친구가 너무 많아요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "429",
+   "error": "\"친구가 너무 많아요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"잘못된 주소예요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "405",
+   "error": "\"안 되는 요청이에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "403",
+   "error": "\"친구가 아니에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "429",
+   "error": "\"친구가 너무 많아요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "400",
+   "error": "\"받은 요청이 아니에요\"",
+   "keys": [
+    "error"
+   ]
+  },
+  {
+   "status": "404",
+   "error": "\"친구가 아니에요\"",
+   "keys": [
+    "error"
+   ]
+  }
+ ]
+}
