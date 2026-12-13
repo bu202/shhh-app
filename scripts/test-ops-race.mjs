@@ -28,7 +28,7 @@ import {
   REQUIRED_TABLES, REQUIRED_INDEXES,
 } from "./backup.mjs";
 import { reconcileBackups, RECON_LIMIT } from "../worker/cleanup/index.js";
-import { BACKUP_NEXT, backupCanTransition } from "../worker/ledger.js";
+import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/ledger.js";
 import { makeLedger } from "./_d1.mjs";
 
 let n = 0;
@@ -407,8 +407,7 @@ const statuses = (LEDGER) =>
       .run(String(i).repeat(32).slice(0, 32), now - 1000, now, st,
            full, full, "shhh/x.enc", 10, full, 7, "0".repeat(16));
   const blocking = LEDGER._db.prepare(
-    "SELECT COUNT(*) AS n FROM backups b WHERE b.deleted_at IS NULL AND b.status <> 'aborted'"
-    + " AND b.snapshot_at <= ?").get(now).n;
+    `SELECT COUNT(*) AS n FROM backups b WHERE ${BACKUP_BLOCKS_SQL} AND b.snapshot_at <= ?`).get(now).n;
   assert.equal(blocking, 5,
     t(`R10: ★ 막아야 할 상태가 ${blocking}개다 — uploading 이 정리를 안 막는다`));
 }
@@ -498,7 +497,7 @@ const statuses = (LEDGER) =>
   assert.ok(row.deleted_at, t("R12: deleted 인데 확인 시각이 없다"));
   // 4) 닫힌 행은 더 이상 삭제 표식 정리를 막지 않는다.
   const blocking = LEDGER._db.prepare(
-    "SELECT COUNT(*) AS n FROM backups b WHERE b.deleted_at IS NULL AND b.status <> 'aborted'").get().n;
+    `SELECT COUNT(*) AS n FROM backups b WHERE ${BACKUP_BLOCKS_SQL}`).get().n;
   assert.equal(blocking, 0, t("R12: ★ 닫힌 행이 아직도 막는다 — 보유기간이 무한이 된다"));
 }
 

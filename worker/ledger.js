@@ -306,9 +306,12 @@ export const restoreWindow = (env) => {
 // 표식 삭제를 **막는** 백업의 정의. 한 자리에만 적는다 — 두 곳에 적으면 갈라진다.
 //   · `deleted_at IS NULL`  객체가 아직 있거나, **있는지 모른다**
 //   · `status <> 'aborted'` `aborted` 만이 「객체가 없음을 확인했다」이다
+//   · `status <> 'discarded'` 버린 세대는 **되살릴 수 없다** — 되살리기는 버리지 않은 세대만 허용한다
+//     (설계서 §9-2 ㄹ · PWA-4 묶음 4-0). 막는 것으로 세면 그 행이 영영 표식 청소를 막는다 —
+//     버림 행은 지운 시각을 채우지 않고 영구히 다시 보기 때문이다.
 // ⚠️ **「모른다」는 삭제 허가가 아니다.** `pending`·`uploading`·`uploaded`·`failed` 는 전부 막는다.
 export const BACKUP_BLOCKS_SQL =
-  "b.deleted_at IS NULL AND b.status <> 'aborted'";
+  "b.deleted_at IS NULL AND b.status NOT IN ('aborted', 'discarded')";
 
 // 백업 객체의 키. **backup_id 하나에서 결정적으로 재구성된다** — inventory 의 `object_key`
 // 가 비어 있어도(= pending 에서 죽었어도) 무엇을 물어봐야 하는지 알 수 있다.
@@ -355,6 +358,10 @@ export const BACKUP_NEXT = {
   ready: ["deleted", "failed"],
   failed: ["deleted"],
   aborted: [], deleted: [],
+  // **버림**(ledger 0008 · PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) — 정상 출구가 없다. 재대조는 객체를 지우고
+  // 확인 시각만 적을 뿐 상태를 옮기지 않는다. ⚠️ **들어오는 길은 아직 없다** — 인계(장벽 넘겨받기)만
+  // 들어올 수 있고, 어느 상태에서 들어오는지는 인계를 만드는 다음 묶음이 정한다(계획서 §8 · R6).
+  discarded: [],
 };
 export const backupCanTransition = (from, to) =>
   Object.prototype.hasOwnProperty.call(BACKUP_NEXT, from) && BACKUP_NEXT[from].includes(to);

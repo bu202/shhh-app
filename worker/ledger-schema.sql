@@ -213,11 +213,12 @@ CREATE INDEX IF NOT EXISTS lease_resolutions_keep ON lease_resolutions(expires_k
 --   pending → aborted            (업로드가 시작되지 않았음을 확인했다)
 --   어느 상태에서든 → failed     (재시도는 새 backup_id 로 한다)
 --
--- 표식 삭제를 **막는** 행: `deleted_at IS NULL AND status <> 'aborted'`.
+-- 표식 삭제를 **막는** 행: `deleted_at IS NULL AND status NOT IN ('aborted', 'discarded')`.
 --   · `pending`·`uploaded`·`failed` 는 **객체가 있는지 모른다** → 막는다(모름은 삭제 허가가 아니다)
 --   · `ready` 는 객체가 확실히 있다 → 막는다
 --   · `aborted` 는 **객체가 없음을 확인했다** → 막지 않는다
 --   · `deleted` 는 `deleted_at` 이 채워져 있다 → 막지 않는다
+--   · `discarded` 는 되살릴 수 없는 버린 세대다 → 막지 않는다(ledger 0008 · PWA-4 묶음 4-0)
 --
 -- ⚠️ 재실행 가능해야 한다(IF NOT EXISTS).
 CREATE TABLE IF NOT EXISTS backups (
@@ -248,8 +249,11 @@ CREATE TABLE IF NOT EXISTS backups (
   expires_expected_at INTEGER,           -- lifecycle 만료 **예정** 시각. 실제 삭제 시각이 아니다
   deletion_checked_at INTEGER,           -- 마지막으로 「아직 있나」를 물어본 시각
   deleted_at       INTEGER,              -- 객체가 **실제로 없음을 확인한** 시각
+  -- ── ledger migration 0008 (PWA-4 묶음 4-0) — 설명은 그 migration 파일에 있다 ──
+  barrier_generation INTEGER,            -- 그 백업을 뜬 장벽의 세대(선등록)
+  discarded_at     INTEGER,              -- 인계가 그 세대를 버린 시각
   status           TEXT NOT NULL
-                   CHECK (status IN ('pending','uploading','uploaded','ready','deleted','aborted','failed')),
+                   CHECK (status IN ('pending','uploading','uploaded','ready','deleted','aborted','failed','discarded')),
   last_error_code  TEXT,                 -- 우리가 정한 짧은 코드. 오류 전문이 아니다
   -- `ready` 는 **대조에 필요한 값이 전부** 있어야 한다. 반쪽 백업이나 「크기·해시를 모르는 채
   -- 올라간」 객체가 `ready` 로 기록되는 것이 이 표가 막으려는 사고다.
@@ -259,10 +263,19 @@ CREATE TABLE IF NOT EXISTS backups (
                                AND key_fingerprint IS NOT NULL)),
   CHECK ((verified_at IS NULL) = (verify_version IS NULL)),
   -- `deleted` 는 확인 시각이 있어야 한다. 「아마 지워졌을 것」을 삭제로 적지 않는다.
-  CHECK (status <> 'deleted' OR deleted_at IS NOT NULL)
+  CHECK (status <> 'deleted' OR deleted_at IS NOT NULL),
+  -- 버림 행은 지운 시각을 채우지 않는다 — 재대조가 그 행을 영구히 다시 본다.
+  CHECK (status <> 'discarded' OR (discarded_at IS NOT NULL AND deleted_at IS NULL))
 );
 -- 표식 삭제 판정이 매번 훑는 인덱스. 막는 행만 빠르게 찾는다.
 CREATE INDEX IF NOT EXISTS backups_blocking ON backups(deleted_at, snapshot_at);
+-- 버림은 정상 출구가 없고 그 행은 지우지 않는다(ledger 0008).
+CREATE TRIGGER IF NOT EXISTS backups_discarded_terminal BEFORE UPDATE OF status ON backups
+  WHEN OLD.status = 'discarded' AND NEW.status <> 'discarded'
+  BEGIN SELECT RAISE(ABORT, 'backups.discarded is terminal'); END;
+CREATE TRIGGER IF NOT EXISTS backups_discarded_no_delete BEFORE DELETE ON backups
+  WHEN OLD.status = 'discarded'
+  BEGIN SELECT RAISE(ABORT, 'backups.discarded rows are kept'); END;
 
 -- ── ledger migration 0006 (PWA-4 묶음 2) — 설명은 그 migration 파일에 있다 ──
 CREATE TABLE IF NOT EXISTS admin_reads (

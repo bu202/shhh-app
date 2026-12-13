@@ -123,7 +123,7 @@ async function reconPage(env, limit) {
 
 export async function reconcileBackups(env, now) {
   const out = { scanned: 0, present: 0, gone: 0, unknown: 0, overdue: 0, failed: 0,
-                uploading: 0, stuck: 0 };
+                uploading: 0, stuck: 0, purged: 0 };
   // 막는 행만 본다. 이미 닫힌 행(`aborted`·`deleted`)은 다시 묻지 않는다 — 멱등하다.
   const rows = await reconPage(env, RECON_LIMIT);
   if (!rows.length) return out;
@@ -138,6 +138,21 @@ export async function reconcileBackups(env, now) {
     let head;
     try { head = await env.BACKUPS.head(key); }
     catch { out.unknown++; continue; }          // 「모른다」 — 아무것도 안 적는다
+    // **버림 행**(PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) — 객체가 있으면 **지우고**, 없어도 **닫지 않는다.**
+    // ⛔ 지운 시각을 채우지 않는다 — 채우면 다음 바퀴부터 안 본다. 늦게 올라온 객체가 있을 수 있어
+    //    영구히 다시 본다. ⛔ 지우기가 실패하면 「모른다」다 — 확인 시각도 안 적는다.
+    if (r.status === "discarded") {
+      if (head) {
+        try { await env.BACKUPS.delete(key); }
+        catch { out.unknown++; continue; }
+        out.purged++;
+      }
+      const upd = await env.LEDGER.prepare(
+        "UPDATE backups SET deletion_checked_at = ? WHERE backup_id = ? AND status = 'discarded'")
+        .bind(now, r.backup_id).run();
+      if (!(upd.meta && upd.meta.changes === 1)) out.failed++;
+      continue;
+    }
     if (head === null || head === undefined) {
       // ⛔ **`uploading` 은 순간 부재만으로 닫지 않는다**(2026-08-28 · 위협 88). 그 순간
       //    `r2 object put` 이 도는 중일 수 있다 — 닫으면 그 뒤에 객체가 생겨 「없음을

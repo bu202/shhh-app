@@ -105,6 +105,7 @@ function fakeRun({ fail = {}, emptyMain = false, missingTable = null, noFile = f
       const kind = args[1] === "d1" && args[2] === "export" ? "export"
         : args[1] === "d1" ? "d1"
         : args[1] === "r2" && args[3] === "put" ? "put"
+        : args[1] === "r2" && args[3] === "delete" ? "delete"
         : args[1] === "r2" ? "get" : "?";
       if (kind === "d1") {
         const sql = args[args.indexOf("--command") + 1];
@@ -133,6 +134,12 @@ function fakeRun({ fail = {}, emptyMain = false, missingTable = null, noFile = f
         return { code: 0, out: "", err: "" };
       }
       const key = String(args[4] || "").split("/").slice(1).join("/");
+      if (kind === "delete") {
+        if (fail.r2delete || r2Down) return { code: 1, out: "", err: "network unreachable" };
+        if (store) delete store[key];
+        put.delete(key);
+        return { code: 0, out: "", err: "" };
+      }
       if (kind === "put") {
         if (fail.upload) return { code: 1, out: "", err: "" };
         const src = args[args.indexOf("--file") + 1];
@@ -367,7 +374,7 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
   }
 
   // ── d. 상태가 `ready` 가 아니면 막는다.
-  for (const st of ["pending", "uploaded", "failed"]) {
+  for (const st of ["pending", "uploaded", "failed", "discarded"]) {
     const row = inv.rows.get(made.backupId);
     const was = row.status; row.status = st;
     const r = await backupGate({ env: ENV, now, run: F.run, inventory: inv, backupId: made.backupId });
@@ -745,6 +752,64 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
       t("B17-⑦: pending 인데 객체가 있다 — 계속 막아야 한다"));
     assert.equal(r2.ok, false, t("B17-⑦: 고아 객체를 정상이라 한다"));
   }
+}
+
+// ══ B17-버림. (PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) 수동 재대조도 크론과 **같은 규칙**이다 ══
+//    객체가 있으면 지우고, 없어도 행을 닫지 않고, 지운 시각을 채우지 않아 다음에 다시 본다.
+//    ⚠️ 수동 명령이 더 약하면 운영자가 손으로 부르는 순간 규칙이 없어진다(위협 88 과 같은 이유).
+{
+  const now = Date.now();
+  const D = "e".repeat(32);
+  const rows = () => [{ backup_id: D, status: "discarded", snapshot_at: now - 86400e3,
+                        object_key: objectKeyFor(D), discarded_at: now - 60e3 }];
+  const dels = (f) => f.calls.filter((c) => c.includes("r2 object delete"));
+  // 있다 → 지운다 · 행은 버림 그대로 · 성공.
+  {
+    const f = fakeRun({ objects: { [objectKeyFor(D)]: { bytes: 5 } } });
+    const inv = fakeInv({ list: rows() });
+    const r = await reconcile({ env: ENV, run: f.run, inventory: inv, now });
+    assert.equal(dels(f).length, 1, t("B17-버림: ★ 버림 행의 객체를 안 지웠다"));
+    assert.ok(dels(f)[0].includes(objectKeyFor(D)) && dels(f)[0].includes("--remote"),
+      t("B17-버림: 엉뚱한 객체를 지웠거나 원격을 안 지웠다"));
+    const row = inv.rows.get(D);
+    assert.equal(row.status, "discarded", t("B17-버림: ★ 버림 행을 다른 상태로 옮겼다"));
+    assert.ok(!row.deleted_at, t("B17-버림: ★ 지운 시각을 채웠다 — 다음에 안 본다"));
+    assert.equal(row.deletion_checked_at, now, t("B17-버림: 확인 시각을 안 적었다"));
+    assert.equal(r.ok, true, t("B17-버림: 지우기 성공을 실패라 한다"));
+    assert.equal(r.purged, 1, t("B17-버림: 지운 수를 안 센다"));
+    // 다시 돌리면 다시 본다(없으므로 안 지운다).
+    const r2 = await reconcile({ env: ENV, run: f.run, inventory: inv, now: now + 1000 });
+    assert.equal(r2.checked, 1, t("B17-버림: ★ 지운 뒤 버림 행을 다시 안 본다"));
+    assert.equal(dels(f).length, 1, t("B17-버림: 없는 객체를 또 지웠다"));
+    assert.equal(inv.rows.get(D).status, "discarded", t("B17-버림: ★ 객체가 없다고 버림 행을 닫았다"));
+    assert.equal(inv.rows.get(D).deletion_checked_at, now + 1000, t("B17-버림: 다시 본 시각을 안 적었다"));
+    assert.equal(r2.ok, true, t("B17-버림: 없는 버림 객체를 실패라 한다"));
+  }
+  // 묻기 실패 · 지우기 실패 → 모른다 · 행을 안 건드린다.
+  for (const opt of [{ r2Down: true }, { fail: { r2delete: true } }]) {
+    const f = fakeRun({ objects: { [objectKeyFor(D)]: { bytes: 5 } }, ...opt });
+    const inv = fakeInv({ list: rows() });
+    const r = await reconcile({ env: ENV, run: f.run, inventory: inv, now });
+    const label = Object.keys(opt)[0];
+    assert.equal(r.ok, false, t(`B17-버림: ★ ${label} 인데 성공이라 한다`));
+    assert.equal(r.unknown, 1, t(`B17-버림: ${label} 을 모름으로 안 센다`));
+    assert.ok(!inv.rows.get(D).deletion_checked_at, t(`B17-버림: ★ ${label} 인데 확인 시각을 적었다`));
+    assert.equal(inv.rows.get(D).status, "discarded", t(`B17-버림: ${label} 인데 상태를 바꿨다`));
+  }
+  // ⛔ 버림이 아닌 행의 객체는 지우지 않는다.
+  {
+    const A = "a".repeat(32);
+    const H = createHash("sha256").update(Buffer.alloc(10, 1)).digest("hex");
+    const f = fakeRun({ objects: { [objectKeyFor(A)]: { bytes: 10 } } });
+    const inv = fakeInv({ list: [{ backup_id: A, status: "ready", snapshot_at: now - 86400e3,
+      object_key: objectKeyFor(A), object_bytes: 10, object_hash: H, expires_expected_at: now + 86400e3 }] });
+    await reconcile({ env: ENV, run: f.run, inventory: inv, now });
+    assert.equal(dels(f).length, 0, t("B17-버림: ★ 버림이 아닌 백업의 객체를 지웠다"));
+  }
+  // 버림은 나가는 길이 없는 끝 상태다 — 들어오는 길은 인계와 함께 다음 묶음에서 정한다.
+  assert.deepEqual(NEXT.discarded, [], t("B17-버림: 버림에 나가는 길이 있다"));
+  for (const k of Object.keys(NEXT))
+    assert.ok(!canTransition("discarded", k), t(`B17-버림: discarded → ${k} 가 허용된다`));
 }
 
 // ══ B18. reconcile 은 **복원하지 않는다** ══

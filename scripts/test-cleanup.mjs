@@ -524,12 +524,16 @@ function seed(env, now) {
 {
   const KEY = (id) => `shhh/${id}.enc`;
   const mkBucket = (present, opts = {}) => {
-    const calls = [];
-    return { calls, head: async (k) => {
+    const calls = [], deletes = [];
+    return { calls, deletes, head: async (k) => {
       calls.push(k);
       if (opts.down) throw new Error("r2 unreachable");
       return present.has(k) ? { key: k, size: 10 } : null;
-    }, get: async () => { throw new Error("본문을 받으면 안 된다"); } };
+    }, get: async () => { throw new Error("본문을 받으면 안 된다"); },
+    delete: async (k) => {
+      if (opts.deleteDown) throw new Error("r2 delete failed");
+      deletes.push(k); present.delete(k);
+    } };
   };
   const seedBackup = (env, id, status, snapAt, extra = "") => env.LEDGER._db.exec(
     `INSERT INTO backups (backup_id, snapshot_at, created_at, status, object_key,
@@ -657,6 +661,51 @@ function seed(env, now) {
     } };
     await assert.rejects(() => runCleanup(env, now),
       t("T101-j: ★ 0행을 바꾼 전이를 「했다」로 넘겼다"));
+  }
+
+  // ── k. (PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) **버림 행** — 객체가 있으면 지우고, 없어도 행을 닫지 않고,
+  //    지운 시각을 채우지 않아 **다음 바퀴에 다시 본다**(늦게 올라온 객체가 있을 수 있다).
+  {
+    const id = "c".repeat(32);
+    const row = (env) => env.LEDGER._db.prepare(
+      "SELECT status, deleted_at, deletion_checked_at FROM backups").get();
+    // k-1. 있다 → 지운다. 행은 버림 그대로이고 회차는 성공이다.
+    {
+      const env = env0(), now = Date.now();
+      seedBackup(env, id, "discarded", now - 60e3, `discarded_at=${now - 30e3}`);
+      env.BACKUPS = mkBucket(new Set([KEY(id)]));
+      const out = await runCleanup(env, now);
+      assert.deepEqual(env.BACKUPS.deletes, [KEY(id)], t("T101-k1: ★ 버림 행의 객체를 안 지웠다"));
+      assert.deepEqual(row(env), { status: "discarded", deleted_at: null, deletion_checked_at: now },
+        t("T101-k1: ★ 버림 행을 닫았거나 지운 시각을 채웠다 — 다음 바퀴에 안 본다"));
+      assert.equal(out.backups.purged, 1, t("T101-k1: 지운 수가 안 남았다"));
+      // 다음 바퀴에도 다시 본다 — 이번엔 없으므로 안 지우고 확인만 한다.
+      const asked = env.BACKUPS.calls.length;
+      await runCleanup(env, now + 1000);
+      assert.equal(env.BACKUPS.calls.length, asked + 1, t("T101-k1: ★ 지운 뒤 버림 행을 다시 안 본다"));
+      assert.equal(env.BACKUPS.deletes.length, 1, t("T101-k1: 없는 객체를 또 지웠다"));
+      assert.deepEqual(row(env), { status: "discarded", deleted_at: null, deletion_checked_at: now + 1000 },
+        t("T101-k1: ★ 객체가 없다고 버림 행을 닫았다"));
+    }
+    // k-2. 묻기 실패 · 지우기 실패 → 「모른다」 — 회차가 실패하고 행은 그대로다.
+    for (const opt of [{ down: true }, { deleteDown: true }]) {
+      const env = env0(), now = Date.now();
+      seedBackup(env, id, "discarded", now - 60e3, `discarded_at=${now - 30e3}`);
+      env.BACKUPS = mkBucket(new Set([KEY(id)]), opt);
+      await assert.rejects(() => runCleanup(env, now),
+        t(`T101-k2: ★ ${Object.keys(opt)[0]} 인데 회차가 성공으로 끝났다`));
+      assert.deepEqual(row(env), { status: "discarded", deleted_at: null, deletion_checked_at: null },
+        t(`T101-k2: ★ ${Object.keys(opt)[0]} 인데 행을 건드렸다`));
+    }
+    // k-3. ⛔ 버림이 아닌 행의 객체는 **지우지 않는다** — 지우는 힘은 버림 행에만 있다.
+    {
+      const env = env0(), now = Date.now();
+      for (const [i, st] of ["pending", "uploading", "uploaded", "ready", "failed"].entries())
+        seedBackup(env, String(i).repeat(32), st, now - 60e3);
+      env.BACKUPS = mkBucket(new Set([0, 1, 2, 3, 4].map((i) => KEY(String(i).repeat(32)))));
+      await runCleanup(env, now).catch(() => {});
+      assert.deepEqual(env.BACKUPS.deletes, [], t("T101-k3: ★ 버림이 아닌 백업의 객체를 지웠다"));
+    }
   }
 
   // ── i. 유지보수·복원 중에는 **아무것도 안 한다**(정리 자체가 건너뛴다).

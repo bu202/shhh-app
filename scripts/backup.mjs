@@ -585,7 +585,7 @@ export async function reconcile({ env = process.env, now = Date.now(), run = rea
 
   const dir = await mkdtemp(path.join(tmpdir(), "shhh-reconcile-"));
   const out = { ok: true, checked: 0, closed: 0, unknown: 0, overdue: 0, mismatch: 0,
-                uploading: 0, stuck: 0, raced: 0 };
+                uploading: 0, stuck: 0, raced: 0, purged: 0 };
   try {
     for (const r of rows) {
       const id = r.backup_id;
@@ -598,6 +598,18 @@ export async function reconcile({ env = process.env, now = Date.now(), run = rea
         // ⛔ **아무것도 적지 않는다.** 확인 시각조차 적지 않는다 — 적으면 다음 사람이
         //    「확인했다」로 읽는다. 이 행은 계속 막고, 명령은 0이 아닌 코드로 끝난다.
         out.unknown++; out.ok = false; log(`모름: ${id}`);
+        continue;
+      }
+      // **버림 행**(PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) — 정리 크론과 **같은 규칙**이다. 객체가 있으면
+      // 지우고, 없어도 닫지 않고, 지운 시각을 채우지 않아 다음에 다시 본다. 지우기 실패는 「모른다」다.
+      if (r.status === "discarded") {
+        if (state === "present") {
+          const d = await run("npx", ["wrangler", "r2", "object", "delete",
+                                      `${cfg.bucket}/${key}`, "--remote"]);
+          if (d.code !== 0) { out.unknown++; out.ok = false; log(`버림 객체 지우기 실패: ${id}`); continue; }
+          out.purged++; log(`버림 객체를 지웠다: ${id}`);
+        }
+        await inv.markChecked(id, now);
         continue;
       }
       if (state === "absent") {

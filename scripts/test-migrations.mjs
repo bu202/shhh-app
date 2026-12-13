@@ -214,6 +214,59 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       /NOT NULL/, `[${label}] 열람 대장에 시각 없는 행이 들어갔다`);
   }
 
+  // 13. **PWA-4 묶음 4-0 — 삭제 표식 장부 0008: 백업 표를 다시 짜 상태 「버림」과 칸 둘을 더한다**
+  //     (2026-12-13 · 설계서 §9-2 ㄹ). 장부는 허용 목록을 칸 더하기로 못 바꾸므로 표를 다시 만든다.
+  // 13-a. 옛 행은 **값 그대로** 옮겨진다 — 0007 까지 올린 장부에 일곱 상태를 다 넣고 0008 을 올린다.
+  {
+    const i8 = lfiles.findIndex((f) => f.startsWith("0008"));
+    assert.ok(i8 >= 0, "ledger 0008(백업 표 다시 짜기)이 없다");
+    const read = (f) => readFileSync(path.join(LEDGER_DIR, f), "utf8");
+    const db = fresh(lfiles.slice(0, i8).map(read));
+    const cols = "backup_id, snapshot_at, created_at, main_db_hash, ledger_db_hash, object_key,"
+      + " expires_expected_at, deletion_checked_at, deleted_at, object_bytes, object_hash,"
+      + " maintenance_epoch, key_fingerprint, verified_at, verify_version, status, last_error_code";
+    const full = "'m', 'l', 'k', 9, 3, NULL, 10, 'oh', 4, 'fp'";
+    for (const [id, st, mid] of [
+      ["a1", "pending", "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"],
+      ["a2", "uploading", "NULL, NULL, 'k', NULL, NULL, NULL, NULL, NULL, 4, 'fp'"],
+      ["a3", "uploaded", full],
+      ["a4", "ready", full],
+      ["a5", "deleted", "'m', 'l', 'k', 9, 3, 5, 10, 'oh', 4, 'fp'"],
+      ["a6", "aborted", "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"],
+      ["a7", "failed", full]])
+      db.exec(`INSERT INTO backups (${cols}) VALUES ('${id}', 1, 2, ${mid},`
+        + ` ${st === "ready" ? "7, 'v1'" : "NULL, NULL"}, '${st}', ${st === "failed" ? "'mismatch'" : "NULL"})`);
+    const rows = () => db.prepare(`SELECT ${cols} FROM backups ORDER BY backup_id`).all();
+    const before = rows();
+    assert.equal(before.length, 7, "13-a 준비: 일곱 상태가 안 들어갔다");
+    db.exec(read(lfiles[i8]));
+    assert.deepEqual(rows(), before, "ledger 0008 이 옛 백업 행의 값을 바꾸거나 잃었다");
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM backups WHERE barrier_generation IS NOT NULL"
+      + " OR discarded_at IS NOT NULL").get().n, 0, "ledger 0008 이 옛 행의 새 칸에 값을 지어냈다");
+  }
+  // 13-b. 「버림」의 약속 — **이전으로 만든 장부와 기준 스키마 둘 다** 지킨다.
+  for (const [label, db] of [["migrations-ledger", fresh(lfiles.map((f) => readFileSync(path.join(LEDGER_DIR, f), "utf8")))],
+                             ["ledger-schema.sql", fresh([readFileSync(path.join(ROOT, "worker/ledger-schema.sql"), "utf8")])]]) {
+    const ins = (id, st, extra = {}) => {
+      const k = ["backup_id", "snapshot_at", "created_at", "status", ...Object.keys(extra)];
+      const v = [`'${id}'`, 1, 1, `'${st}'`, ...Object.values(extra)];
+      db.exec(`INSERT INTO backups (${k.join(",")}) VALUES (${v.join(",")})`);
+    };
+    ins("d1", "discarded", { discarded_at: 5, barrier_generation: 3 });
+    assert.throws(() => ins("d2", "discarded"), /CHECK/, `[${label}] 버린 시각 없는 버림 행이 들어갔다`);
+    assert.throws(() => ins("d3", "discarded", { discarded_at: 5, deleted_at: 6 }), /CHECK/,
+      `[${label}] 버림 행에 지운 시각이 들어갔다 — 재대조가 그 행을 다시 안 본다`);
+    assert.throws(() => ins("d4", "bogus"), /CHECK/, `[${label}] 모르는 상태가 들어갔다`);
+    db.exec("UPDATE backups SET deletion_checked_at = 9 WHERE backup_id = 'd1'");
+    assert.throws(() => db.exec("UPDATE backups SET status = 'deleted', deleted_at = 9 WHERE backup_id = 'd1'"),
+      /discarded/, `[${label}] 버림 행이 다른 상태로 나갔다 — 버림은 정상 출구가 없다`);
+    assert.throws(() => db.exec("DELETE FROM backups WHERE backup_id = 'd1'"), /discarded/,
+      `[${label}] 버림 행이 지워졌다 — 늦게 올라온 객체를 다시 찾을 길이 없어진다`);
+    ins("r1", "aborted");
+    db.exec("DELETE FROM backups WHERE backup_id = 'r1'");
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM backups").get().n, 1, `[${label}] 버림 행이 아닌 줄을 못 지운다`);
+  }
+
   console.log(`test-migrations: 통과 — 주 ${files.length}개 · ledger ${lfiles.length}개 이전, `
-    + `각자 schema 와 같은 모양, 중복 정리, users CASCADE 전수, 활성 초대 코드 1개, 묶음 2 새 칸 약속(요약 겹침 · 새 표 연쇄 삭제 · 세대 늘기만 · 장벽 셋 함께)`);
+    + `각자 schema 와 같은 모양, 중복 정리, users CASCADE 전수, 활성 초대 코드 1개, 묶음 2 새 칸 약속(요약 겹침 · 새 표 연쇄 삭제 · 세대 늘기만 · 장벽 셋 함께), 묶음 4-0 백업 표 다시 짜기(옛 행 값 그대로 · 버림은 출구 · 지우기 없음)`);
 }

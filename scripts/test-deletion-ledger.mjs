@@ -657,6 +657,18 @@ const call = (env, token, path, method = "GET") => worker.fetch(new Request("htt
       t("T92-g: ⛔ inventory 를 못 읽는데 조용히 지웠다(또는 조용히 넘어갔다)"));
     assert.equal(left(env), 1, t("T92-g: inventory 를 못 읽었는데 표식이 사라졌다"));
   }
+
+  // ── T92-h. (PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) **버림 행은 막지 않는다** — 되살리기는 버리지 않은
+  //    세대만 허용하므로 되살릴 수 없는 사본이다. 막는 것으로 세면 그 행이 **영영** 표식 청소를 막는다.
+  //    ⚠️ 지운 시각은 비어 있다 — 버림 행은 객체를 지운 뒤에도 그 칸을 채우지 않는다(계속 다시 본다).
+  {
+    const env = makeEnv({ D1_PLAN: "free" }); seed(env);
+    env.LEDGER._db.exec(
+      `INSERT INTO backups (backup_id, snapshot_at, created_at, status, discarded_at, object_key)
+       VALUES ('b-x', ${confirmedAt - day}, ${confirmedAt - day}, 'discarded', ${now - day}, 'k')`);
+    assert.equal(await coveringBackups(env, confirmedAt), 0, t("T92-h: ★ 버림 행을 덮는 백업으로 셌다"));
+    assert.equal(await sweepConfirmed(env, now), 1, t("T92-h: ★ 버림 행이 표식 청소를 막았다"));
+  }
 }
 
 // ══ T78 — fencing 과 확정의 **일회성** (2026-08-22 · 돌연변이 M21·M22 생존) ══
