@@ -279,8 +279,13 @@ const hashOf = (loc) => (String(loc).split("#")[1] || "");
   assert.equal(count(env, "sessions"), 1, t("T24: 세션이 안 생겼다"));
   // 표식에 **raw state 도 provider 정보도 없다.**
   const tomb = rows(env, "SELECT * FROM consumed_signup_states")[0];
-  assert.equal(Object.keys(tomb).sort().join(","), "expires_at,key_version,state_hash",
+  // 칸 목록은 다시 짠 뒤 모양(설계서 §9-2 ㄱ · 공사 도구)이다 — 늘어난 칸은 종류 · 표식 시각 · 무작위
+  // 고유값 · 쪽지 만료뿐이고, 누가 가입했는지(제공자 · 회원번호 · 회원)는 여전히 없다.
+  assert.equal(Object.keys(tomb).sort().join(","),
+    "account_claim_nonce,account_claimed_at,expires_at,idv_claimed_at,key_version,kind,"
+    + "last_message_expires_at,state_hash",
     t("T24: 소비 표식 표에 컬럼이 늘었다 — 이 표는 누가 가입했는지 몰라야 한다"));
+  assert.equal(tomb.kind, "legacy", t("T24: 옛 코드의 넣기가 「옛 것」이 아니다"));
   assert.ok(!s.state.includes(tomb.state_hash) && !tomb.state_hash.includes(s.state.slice(0, 20)),
     t("T24: 표식이 raw state 를 담고 있다"));
 
@@ -526,8 +531,8 @@ function failOn(db, needle) {
   const env = makeEnv();
   const now = Date.now();
   const db = env.DB._db;
-  db.exec(`INSERT INTO consumed_signup_states VALUES ('fresh',1,${now + 600e3})`);
-  db.exec(`INSERT INTO consumed_signup_states VALUES ('stale',1,${now - 1000})`);
+  db.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('fresh',1,${now + 600e3})`);
+  db.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('stale',1,${now - 1000})`);
   // 가입이 성공하면 그 끝에서 만료된 것만 치운다.
   const s = await startSignup(env);
   await withProvider("sweep-1", () => cb(env, s.state, s.txn));

@@ -12,6 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { rebuildSql, REBUILD_NAME } from "./rebuild.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIG_DIR = path.join(ROOT, "migrations");
@@ -55,7 +56,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   assert.equal(new Set(nums).size, nums.length, "마이그레이션 번호가 겹친다: " + files.join(", "));
 
   // 2. 순서대로 돌린 결과 == schema.sql 의 결과.
-  const migrated = fresh(files.map((f) => readFileSync(path.join(MIG_DIR, f), "utf8")));
+  // 가입 표식 표 다시 짜기는 보통 공사 폴더 밖(공사 도구)이다 — 순서표대로 아홉 번째 뒤에 끼운다.
+  const migrated = new DatabaseSync(":memory:");
+  migrated.exec("PRAGMA foreign_keys = ON");
+  for (const f of files) {
+    if (Number(f.slice(0, 4)) === 10) assert.fail("열 번째 공사가 보통 공사 폴더에 있다 — 공사 도구 밖에서 돌 수 있다");
+    if (Number(f.slice(0, 4)) === 11)
+      for (const st of rebuildSql({ generation: 0, now: 0 })) migrated.prepare(st.sql).all(...st.args);
+    migrated.exec(readFileSync(path.join(MIG_DIR, f), "utf8"));
+  }
+  assert.ok(migrated.prepare("SELECT 1 FROM rebuild_history WHERE name = ?").get(REBUILD_NAME),
+    "공사 도구의 다시 짜기가 기준 모양 비교에 끼워지지 않았다");
   const declared = fresh([readFileSync(path.join(ROOT, "worker/schema.sql"), "utf8")]);
   assert.deepEqual(shape(migrated), shape(declared),
     "migrations/ 를 다 돌린 모양과 worker/schema.sql 이 다르다 — 둘 중 하나가 뒤처졌다");

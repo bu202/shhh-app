@@ -979,6 +979,22 @@ const call = (env, token, path, method = "GET") => worker.fetch(new Request("htt
     assert.equal(await acquireLease(env, LEASE_MODES_REQUEST), null, t("장벽-1: 자물쇠 뒤에 손님 임차증이 나갔다"));
   }
 
+  // ── 장벽-1b. 비움 표시가 서기 **전**에도 자물쇠가 걸려 있으면 임차증이 안 나간다(읽기까지 닫기 ·
+  //    계획서 §11 범위 재검토 2). 진행 중 일이 있으면 비움 표시가 안 서므로 이 틈이 실제로 생긴다.
+  for (const kind of ["backup", "migration"]) {
+    const env = makeEnv();
+    const busy = await acquireLease(env, LEASE_MODES_REQUEST, NOW);
+    const r = await acquireBarrier(env, { kind, owner: "run-a", ttlMs: TTL, now: NOW });
+    assert.equal(r.ok && r.drained, false, t(`장벽-1b(${kind}): 진행 중 일이 있는데 비움으로 봤다 ` + JSON.stringify(r)));
+    assert.equal(gate(env).drained_at, null, t(`장벽-1b(${kind}): 비움 표시가 섰다`));
+    assert.equal(await acquireLease(env, LEASE_MODES_REQUEST, NOW), null,
+      t(`장벽-1b(${kind}): 비움 표시 전에 자물쇠 아래로 손님 임차증이 나갔다`));
+    await releaseLease(env, busy);
+    assert.equal((await releaseBarrier(env, { owner: "run-a", generation: r.generation, now: NOW })).ok, true,
+      t(`장벽-1b(${kind}): 풀지 못했다`));
+    assert.ok(await acquireLease(env, LEASE_MODES_REQUEST, NOW), t(`장벽-1b(${kind}): 풀었는데 임차증이 안 나간다`));
+  }
+
   // ── 장벽-2. 열림이 아니면 잡지 않는다 · 이미 걸려 있으면 두 번째는 진다.
   {
     const env = makeEnv();

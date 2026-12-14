@@ -41,8 +41,8 @@ function seed(env, now) {
   del("pend-old", "NULL", now - 1);              // ⛔ 확정 안 됨 · 만료 → **남긴다**
   // ⛔ 해제되지 않은 임차증. 만료됐어도 **남긴다** — 자동으로 지우는 경로가 없어야 한다.
   L.exec(`INSERT INTO write_leases VALUES ('lease-stuck',1,1,${now - 1})`);
-  D.exec(`INSERT INTO consumed_signup_states VALUES ('css-old',1,${now - 1})`);
-  D.exec(`INSERT INTO consumed_signup_states VALUES ('css-new',1,${now + 60e3})`);
+  D.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('css-old',1,${now - 1})`);
+  D.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('css-new',1,${now + 60e3})`);
   D.exec("INSERT INTO users (id,provider,provider_subject,session_version,created_at) VALUES ('u1','k','1',0,0)");
   D.exec(`INSERT INTO sessions VALUES ('h-old','u1',0,${now - 1},NULL)`);
   D.exec(`INSERT INTO sessions VALUES ('h-rev','u1',0,${now + 60e3},${now - 1})`);      // 폐기됨 → 지운다

@@ -156,12 +156,27 @@ CREATE INDEX IF NOT EXISTS policy_events_user ON policy_events(user_id);
 -- 가입 state 1회 소비 표식. 저장하는 것은 `HMAC(TOMBSTONE_KEY, state 전체)` 하나뿐이다.
 -- raw state·provider·subject·uid·IP 를 넣지 않는다. 단순 SHA-256 도 쓰지 않는다 —
 -- 해시 함수는 공개라 state 를 관찰한 사람이 어느 행인지 그대로 지목할 수 있다.
+-- ⚠️ 이 모양은 **공사 도구가 다시 짠 뒤**의 것이다(`scripts/rebuild.mjs` · 설계서 §9-2 ㄱ). 보통 공사
+--    폴더에는 이 공사가 없다 — 자물쇠와 세대 확인 없이 돌면 안 되기 때문이다(계획서 §11 결정6-가).
 CREATE TABLE IF NOT EXISTS consumed_signup_states (
-  state_hash  TEXT PRIMARY KEY,
-  key_version INTEGER NOT NULL,
-  expires_at  INTEGER NOT NULL
+  state_hash              TEXT PRIMARY KEY,
+  kind                    TEXT NOT NULL DEFAULT 'legacy' CHECK (kind IN ('legacy', 'signup', 'resume')),
+  key_version             INTEGER NOT NULL,
+  idv_claimed_at          INTEGER,
+  account_claimed_at      INTEGER,
+  account_claim_nonce     TEXT,
+  last_message_expires_at INTEGER,
+  expires_at              INTEGER NOT NULL,
+  CHECK ((account_claimed_at IS NULL) = (account_claim_nonce IS NULL)),
+  CHECK (account_claimed_at IS NULL OR idv_claimed_at IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS consumed_signup_states_exp ON consumed_signup_states(expires_at);
+-- 공사 도구의 일지 — 공사 이름 · 그 공사의 자물쇠 세대 · 시각(계획서 §11 결정6-가).
+CREATE TABLE IF NOT EXISTS rebuild_history (
+  name               TEXT PRIMARY KEY,
+  barrier_generation INTEGER NOT NULL,
+  applied_at         INTEGER NOT NULL
+);
 
 -- ── 주 D1 쓰기·읽기 fence (2026-08-25 · 원칙 1~9) ────────────────────────
 -- **행 하나.** ledger 의 `maintenance.epoch` 을 이 DB 안으로 복제한 값이다.

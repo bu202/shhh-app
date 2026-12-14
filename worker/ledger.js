@@ -186,6 +186,8 @@ export async function acquireLease(env, modes = LEASE_MODES_REQUEST, now = Date.
   for (const m of modes) if (!LEASABLE_MODES.has(m)) throw new Error("unknown lease mode");
   const id = crypto.randomUUID();
   const marks = modes.map((_, i) => `?${i + 4}`).join(",");
+  // 자물쇠가 걸려 있으면 내주지 않는다 — 읽기까지 닫는다(설계서 §9-2 ㄱ ② · 계획서 §11 범위 재검토 2).
+  // 없으면 비움 표시가 찍히기 전까지 점검 중 읽기가 계속 들어와 「비었다」가 고정되지 않는다.
   // `RETURNING epoch` — 넣은 행이 실제로 가진 값을 그대로 받는다. 우리가 따로 SELECT 하면
   // 그 사이에 전환이 끼어들어 **행의 epoch 과 손에 든 epoch 이 갈릴 수 있다.**
   const row = await env.LEDGER.prepare(
@@ -193,6 +195,7 @@ export async function acquireLease(env, modes = LEASE_MODES_REQUEST, now = Date.
      SELECT ?1, m.epoch, ?2, ?3 FROM maintenance m
       WHERE m.mode IN (${marks}) AND m.drained_at IS NULL
         AND m.pending_transition IS NULL
+        AND ${BARRIER_FREE_SQL}
      RETURNING epoch`)
     .bind(id, now, now + LEASE_TTL, ...modes).first();
   if (!row) return null;

@@ -30,6 +30,10 @@ import {
 import { reconcileBackups, RECON_LIMIT } from "../worker/cleanup/index.js";
 import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/ledger.js";
 import { makeLedger } from "./_d1.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { makeCliEnv } from "./backup.mjs";
+import { runRebuild, rebuildSql, REBUILD_NAME, REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN,
+         MAIN_BEFORE, LEDGER_BEFORE } from "./rebuild.mjs";
 // 이 파일의 백업은 **진짜 자물쇠**를 통역사째 돈다(계획서 §10) — 잡기 · 선등록 · 주인 조건 · 풀기가 전부 진짜
 // 장부의 진짜 SQL 이다. 정지 확인 질의 하나만 가짜 점검 상태(세대 7 · 비움)를 답한다.
 const runBackup = runBackupRaw;
@@ -722,6 +726,254 @@ const statuses = (LEDGER) =>
     assert.equal(r.code, "config", t(`통합-ㅂ: 길이 ${v} 로 시작했다`));
     const m = maintOf(L);
     assert.ok(m.k === null && m.mode === "open", t(`통합-ㅂ: ★ 길이 ${v} 인데 장부를 건드렸다`));
+  }
+}
+
+// ── 공사 도구(계획서 §11 · 4-0d) — 가입 표식 표 다시 짜기 ─────────────────────────────────────
+// 주 장부는 **열 번째 앞까지의 진짜 공사 파일**로 만든 옛 모양이고, 별관은 진짜 장부 스키마다. 명령줄은
+// 장부 이름으로 갈라 진짜 SQL 을 돌린다(여러 문장은 한 트랜잭션 — 원격이 그렇게 도는지는 근거 R8).
+{
+  const LIM = { ttlMs: 600e3, rollbackProven: true };
+  const BID = "b".repeat(32);
+  const okVerify = async () => ({ ok: true });
+  const mkMain = () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+    for (const f of MAIN_BEFORE) db.exec(readFileSync(new URL("../migrations/" + f, import.meta.url), "utf8"));
+    for (const [h, v, x] of [["h1", 1, 100], ["h2", 2, 200], ["h'3", 1, 300]])
+      db.prepare("INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES (?, ?, ?)").run(h, v, x);
+    return db;
+  };
+  const mkSide = ({ bg = 1, maintGen = 1, status = "ready" } = {}) => {
+    const L = makeLedger()._db;
+    L.prepare("UPDATE maintenance SET barrier_generation = ? WHERE id = 1").run(maintGen);
+    L.prepare(`INSERT INTO backups (backup_id, snapshot_at, created_at, status, main_db_hash, ledger_db_hash,
+                 object_key, object_bytes, object_hash, maintenance_epoch, key_fingerprint, barrier_generation)
+               VALUES (?, 1, 1, ?, 'm', 'l', 'k', 1, 'o', 0, 'f', ?)`).run(BID, status, bg);
+    return { M: mkMain(), L };
+  };
+  // hook(db, sql) — 명령 하나를 가로챈다. 답을 돌려주면 그것을 쓰고, 글자를 돌려주면 그 글자로 돌린다.
+  const cliRun = ({ M, L }, hook = () => undefined) => async (cmd, args) => {
+    const name = args[3], db = name === "shhh-db" ? M : L;
+    let sql = args[args.indexOf("--command") + 1];
+    const h = await hook(name, sql);
+    if (h && typeof h === "object") return h;
+    if (typeof h === "string") sql = h;
+    db.exec("BEGIN");
+    try {
+      const out = sql.split(/;\n/).map((q) => {
+        const st = db.prepare(q);
+        return /^\s*(select|pragma)/i.test(q) ? { results: st.all(), meta: { changes: 0 } }
+          : { results: [], meta: { changes: Number(st.run().changes) } };
+      });
+      db.exec("COMMIT");
+      return { code: 0, err: "", out: JSON.stringify(out) };
+    } catch (e) { db.exec("ROLLBACK"); return { code: 1, out: "", err: String(e && e.message) }; }
+  };
+  const go = (side, o = {}) => runRebuild({ env: ENV, now: 1000, run: cliRun(side, o.hook), backupId: BID,
+    approved: true, limits: LIM, verify: okVerify, ...o });
+  const marks = (M) => M.prepare("SELECT * FROM consumed_signup_states ORDER BY state_hash").all()
+    .map((r) => ({ state_hash: r.state_hash, key_version: r.key_version, expires_at: r.expires_at,
+                   ...("kind" in r ? { kind: r.kind } : {}) }));
+  const cols = (M) => M.prepare("PRAGMA table_info(consumed_signup_states)").all().map((c) => c.name);
+  const bar = (L) => ({ ...L.prepare("SELECT mode, barrier_kind, barrier_generation FROM maintenance WHERE id = 1").get() });
+  const fence = (M) => M.prepare("SELECT generation FROM migration_fence WHERE id = 1").get().generation;
+  const untouched = (side, label, gen = 1) => {
+    assert.equal(cols(side.M).includes("kind"), false, t(`${label}: 표가 다시 짜였다`));
+    assert.deepEqual(bar(side.L), { mode: "open", barrier_kind: null, barrier_generation: gen },
+      t(`${label}: 자물쇠 칸이 움직였다 ` + JSON.stringify(bar(side.L))));
+  };
+
+  // 공사-ㄱ. 시작 조건 — 하나라도 안 되면 **자물쇠를 잡지 않는다**(4-0d-나).
+  for (const [label, o, prep, code, step] of [
+    ["만료 값 없음", { limits: { ...LIM, ttlMs: REBUILD_BARRIER_TTL_MS } }, null, "config", "barrier_ttl"],
+    ["되돌림 증명 없음", { limits: { ...LIM, rollbackProven: REMOTE_ROLLBACK_PROVEN } }, null, "config", "rollback_unproven"],
+    ["승인 없음", { approved: false }, null, "config", "approval"],
+    // 앞 공사는 일지가 아니라 **모양**으로 잰다(절차서가 일지를 안 남기는 명령으로 올린다) — 표 · 트리거 · 칸.
+    ["본관 아홉 번째 표 없음", {}, (s) => s.M.exec("DROP TABLE migration_fence"), "order"],
+    ["별관 여덟 번째 트리거 없음", {}, (s) => s.L.exec("DROP TRIGGER backups_discarded_terminal"), "order"],
+    ["별관 표의 칸 빠짐", {}, (s) => s.L.exec(
+        "ALTER TABLE write_leases RENAME TO wl_old; CREATE TABLE write_leases (lease_id TEXT PRIMARY KEY)"), "order"],
+    ["사진 준비 안 됨", {}, (s) => s.L.prepare("UPDATE backups SET status = 'failed'").run(), "backup_not_ready"],
+    ["사진이 지난 공사 앞", {}, (s) => { s.M.exec(`CREATE TABLE rebuild_history (name TEXT PRIMARY KEY,
+        barrier_generation INTEGER NOT NULL, applied_at INTEGER NOT NULL)`);
+        s.M.prepare("INSERT INTO rebuild_history VALUES ('earlier', 1, 0)").run(); }, "backup_stale"],
+    ["사진 세대가 지금보다 큼", {}, (s) => s.L.prepare("UPDATE backups SET barrier_generation = 5").run(), "backup_stale"],
+    ["다시 풀어 보기 실패", { verify: async () => ({ ok: false, code: "verify" }) }, null, "backup_verify"],
+  ]) {
+    const side = mkSide();
+    if (prep) prep(side);
+    const r = await go(side, o);
+    assert.equal(r.code, code, t(`공사-ㄱ(${label}): 답이 다르다 ` + JSON.stringify(r)));
+    if (step) assert.equal(r.step, step, t(`공사-ㄱ(${label}): 막은 자리가 다르다 ` + JSON.stringify(r)));
+    untouched(side, `공사-ㄱ(${label})`);
+  }
+  // 상수 둘은 **지금 비어 있다** — 실제 장부에서 시작할 길이 없다.
+  assert.deepEqual([REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN], [null, false], t("공사-ㄱ: 두 값이 재기 전에 채워졌다"));
+
+  // 공사-ㄴ. 정상 — 옛 행이 전부 「옛 것」으로 그대로 · 일지 한 줄 · 본관 공사 세대 = 자물쇠 세대 · 풀었다.
+  {
+    const side = mkSide();
+    const before = marks(side.M);
+    const r = await go(side);
+    assert.deepEqual([r.ok, r.rebuilt, r.generation, r.released], [true, true, 2, true], t("공사-ㄴ: 답 " + JSON.stringify(r)));
+    assert.deepEqual(marks(side.M), before.map((x) => ({ ...x, kind: "legacy" })), t("공사-ㄴ: 옛 행이 그대로 옮겨지지 않았다"));
+    assert.ok(cols(side.M).includes("account_claim_nonce"), t("공사-ㄴ: 새 모양이 아니다"));
+    assert.equal(side.M.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'consumed_signup_states_new'").get().n, 0,
+      t("공사-ㄴ: 반쯤 만든 표가 남았다"));
+    assert.ok(side.M.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'consumed_signup_states_exp'").get(),
+      t("공사-ㄴ: 만료 인덱스가 없다"));
+    assert.deepEqual({ ...side.M.prepare("SELECT name, barrier_generation FROM rebuild_history").get() },
+      { name: REBUILD_NAME, barrier_generation: 2 }, t("공사-ㄴ: 일지가 틀렸다"));
+    assert.equal(fence(side.M), 2, t("공사-ㄴ: 본관 공사 세대가 자물쇠 세대가 아니다"));
+    assert.deepEqual(bar(side.L), { mode: "open", barrier_kind: null, barrier_generation: 2 }, t("공사-ㄴ: 풀지 않았다"));
+
+    // 공사-ㄷ. 다시 돌리면 일지 · 모양이 「했다」 — 자물쇠를 잡지 않고 그대로 따른다(두 번 하지 않는다).
+    const again = await go(side);
+    assert.deepEqual([again.ok, again.step, again.rebuilt], [true, "already", false], t("공사-ㄷ: " + JSON.stringify(again)));
+    assert.equal(bar(side.L).barrier_generation, 2, t("공사-ㄷ: 했는데 자물쇠를 또 잡았다"));
+  }
+
+  // 공사-ㄹ. 일지와 모양이 어긋나면 손대지 않고 멈춘다 — 일지만 「했다」 · 반쯤 만든 표.
+  for (const [label, prep] of [
+    ["일지만 했다", (s) => { s.M.exec(`CREATE TABLE rebuild_history (name TEXT PRIMARY KEY,
+        barrier_generation INTEGER NOT NULL, applied_at INTEGER NOT NULL)`);
+        s.M.prepare("INSERT INTO rebuild_history VALUES (?, 1, 0)").run(REBUILD_NAME); }],
+    ["반쯤 만든 표", (s) => s.M.exec("CREATE TABLE consumed_signup_states_new (x INTEGER)")],
+  ]) {
+    const side = mkSide();
+    prep(side);
+    const r = await go(side);
+    assert.equal(r.code, "state_mismatch", t(`공사-ㄹ(${label}): ` + JSON.stringify(r)));
+    untouched(side, `공사-ㄹ(${label})`);
+  }
+  // 일지는 있는데 표가 새 모양과 다르다(칸 하나만 있음 · 인덱스 없음) — 했다로 읽지 않는다.
+  for (const [label, wreck, code] of [
+    ["새 칸이 하나뿐", "DROP TABLE consumed_signup_states; CREATE TABLE consumed_signup_states (state_hash TEXT PRIMARY KEY, kind TEXT, key_version INTEGER, expires_at INTEGER); CREATE INDEX consumed_signup_states_exp ON consumed_signup_states(expires_at)", "state_mismatch"],
+    // 인덱스가 없으면 앞 공사 모양 확인(다섯 번째 공사의 인덱스)에서 먼저 막힌다.
+    ["인덱스 없음", "DROP INDEX consumed_signup_states_exp", "order"],
+  ]) {
+    const side = mkSide();
+    const r0 = await go(side);
+    side.M.exec(wreck);
+    const r = await go(side);
+    assert.equal(r0.ok && r.code, code, t(`공사-ㄹ(일지 + ${label}): ` + JSON.stringify(r)));
+  }
+  // 모양만 바뀌었다(일지 없음) — 같은 갈래다.
+  {
+    const side = mkSide();
+    const r0 = await go(side);
+    side.M.exec("DROP TABLE rebuild_history");
+    const r = await go(side);
+    assert.equal(r0.ok && r.code, "state_mismatch", t("공사-ㄹ(모양만 바뀜): " + JSON.stringify(r)));
+  }
+
+  // 공사-ㅁ. 첫 문장 — 본관 공사 세대가 이 실행의 세대와 다르면 **묶음 전체**가 되돌려진다.
+  for (const set of [0, 9]) {
+    const side = mkSide();
+    side.M.prepare("UPDATE migration_fence SET generation = ? WHERE id = 1").run(set);
+    const e = makeCliEnv({ cfg: { mainDb: "shhh-db", ledgerDb: "shhh-ledger" }, run: cliRun(side) });
+    await assert.rejects(e.DB.batch(rebuildSql({ generation: 2, now: 1 }).map((s) => e.DB.prepare(s.sql).bind(...s.args))),
+      t(`공사-ㅁ(세대 ${set}): 틀린 세대의 묶음이 통과했다`));
+    assert.equal(cols(side.M).includes("kind"), false, t(`공사-ㅁ(세대 ${set}): 표가 다시 짜였다`));
+    assert.equal(side.M.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('consumed_signup_states_new', 'rebuild_history')").get().n,
+      0, t(`공사-ㅁ(세대 ${set}): 되돌려지지 않은 조각이 남았다`));
+  }
+  // 본관 공사 세대가 이미 자물쇠 세대보다 크면(넘겨받긴 뒤) 맞추기가 낮추지 않고 멈추며 표는 그대로다.
+  {
+    const side = mkSide();
+    side.M.prepare("UPDATE migration_fence SET generation = 9 WHERE id = 1").run();
+    const r = await go(side);
+    assert.equal(r.code, "fence_ahead", t("공사-ㅁ(세대가 이미 큼): " + JSON.stringify(r)));
+    assert.equal(fence(side.M), 9, t("공사-ㅁ: 본관 공사 세대가 낮아졌다"));
+    assert.deepEqual([cols(side.M).includes("kind"), r.released, bar(side.L).barrier_kind], [false, true, null],
+      t("공사-ㅁ: 표가 바뀌었거나 풀지 않았다"));
+  }
+
+  // 공사-ㅂ. 복사 대조가 안 맞으면 바꿔 달지 않고(묶음 되돌림) **그래도 푼다**.
+  {
+    const side = mkSide();
+    const before = marks(side.M);
+    const r = await go(side, { hook: (n, sql) => /consumed_signup_states_new/.test(sql)
+      ? sql.replace("SELECT state_hash, key_version, expires_at, 'legacy' FROM consumed_signup_states",
+                    "SELECT state_hash, key_version, expires_at, 'legacy' FROM consumed_signup_states LIMIT 2") : undefined });
+    assert.deepEqual([r.ok, r.code, r.released], [false, "rebuild_failed", true], t("공사-ㅂ: " + JSON.stringify(r)));
+    assert.deepEqual(marks(side.M), before, t("공사-ㅂ: 옛 표가 바뀌었다"));
+    assert.equal(bar(side.L).barrier_kind, null, t("공사-ㅂ: 못 바꿔 달았는데 자물쇠가 남았다"));
+  }
+
+  // 공사-ㅅ. 공사 묶음의 답을 잃었다 — 일지 · 모양으로 「했다」를 보고 그대로 따른다(풀기까지).
+  {
+    const side = mkSide();
+    const real = cliRun(side);
+    const r = await go(side, { run: async (c, a) => {
+      const out = await real(c, a);
+      return /rebuild_history \(name, barrier_generation/.test(a[a.indexOf("--command") + 1])
+        ? { code: 1, out: "", err: "network" } : out; } });
+    assert.deepEqual([r.ok, r.rebuilt, r.released], [true, true, true], t("공사-ㅅ: " + JSON.stringify(r)));
+    assert.ok(cols(side.M).includes("kind"), t("공사-ㅅ: 표가 새 모양이 아니다"));
+  }
+  // 맞추기의 답을 한 번 잃으면(장부에는 적혔든 안 적혔든) 같은 맞추기를 한 번 더 보낸다.
+  for (const applied of [false, true]) {
+    const side = mkSide();
+    const real = cliRun(side);
+    let sent = 0;
+    const r = await go(side, { run: async (c, a) => {
+      if (/^UPDATE migration_fence/.test(a[a.indexOf("--command") + 1]) && sent++ === 0) {
+        if (applied) await real(c, a);
+        return { code: 1, out: "", err: "network" };
+      }
+      return real(c, a); } });
+    assert.deepEqual([sent, r.ok, fence(side.M)], [2, true, 2],
+      t(`공사-ㅅ(맞추기 다시 · 적힘 ${applied}): ` + JSON.stringify(r)));
+  }
+
+  // 공사-ㅇ. 다른 자물쇠가 걸려 있으면 하나만 진행된다 — 표는 그대로다.
+  {
+    const side = mkSide();
+    side.L.prepare(`UPDATE maintenance SET mode = 'maintenance', barrier_kind = 'backup', barrier_owner = 'other',
+                      barrier_expires_at = 9e15 WHERE id = 1`).run();
+    const r = await go(side);
+    assert.equal(r.ok, false, t("공사-ㅇ: 걸린 자물쇠를 지나쳤다"));
+    assert.deepEqual([cols(side.M).includes("kind"), bar(side.L).barrier_kind], [false, "backup"],
+      t("공사-ㅇ: 표가 바뀌었거나 남의 자물쇠를 건드렸다"));
+  }
+
+  // 공사-ㅊ. 맞추기 뒤 · 공사 묶음 앞에 자물쇠를 잃었다(넘겨받기) — 아무것도 쓰지 않고 멈춘다.
+  {
+    const side = mkSide();
+    const r = await go(side, { hook: (n, sql) => {
+      if (n === "shhh-db" && /^SELECT generation FROM migration_fence/.test(sql)) {
+        side.L.prepare("UPDATE maintenance SET barrier_owner = 'thief', barrier_generation = barrier_generation + 1 WHERE id = 1").run();
+      }
+    } });
+    assert.equal(r.code, "barrier_lost", t("공사-ㅊ: " + JSON.stringify(r)));
+    assert.deepEqual([cols(side.M).includes("kind"), bar(side.L).barrier_kind], [false, "migration"],
+      t("공사-ㅊ: 잃은 자물쇠로 공사했거나 남의 자물쇠를 풀었다"));
+  }
+  // 맞추기 **앞**에 잃었다 — 본관 공사 세대에도 쓰지 않는다.
+  {
+    const side = mkSide();
+    let stolen = false;
+    const r = await go(side, { hook: (n, sql) => {
+      if (!stolen && n === "shhh-ledger" && /^SELECT barrier_kind, barrier_owner/.test(sql)
+          && side.L.prepare("SELECT barrier_kind FROM maintenance").get().barrier_kind === "migration"
+          && side.L.prepare("SELECT drained_at FROM maintenance").get().drained_at !== null) {
+        stolen = true;
+        side.L.prepare("UPDATE maintenance SET barrier_owner = 'thief', barrier_generation = barrier_generation + 1 WHERE id = 1").run();
+      }
+    } });
+    assert.deepEqual([stolen, r.code, r.step, fence(side.M)], [true, "barrier_lost", "align", 0],
+      t("공사-ㅊ(맞추기 앞): " + JSON.stringify(r)));
+  }
+
+  // 공사-ㅈ. 진행 중 일이 안 비면 공사하지 않고 푼다.
+  {
+    const side = mkSide();
+    side.L.prepare("INSERT INTO write_leases (lease_id, epoch, started_at, expires_at) VALUES ('busy', 0, 0, 9e15)").run();
+    const r = await go(side);
+    assert.deepEqual([r.code, r.released], ["not_drained", true], t("공사-ㅈ: " + JSON.stringify(r)));
+    assert.equal(cols(side.M).includes("kind"), false, t("공사-ㅈ: 안 비었는데 공사했다"));
   }
 }
 
