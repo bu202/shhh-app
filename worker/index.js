@@ -27,7 +27,7 @@
 
 import { POLICY_BUNDLE } from "./policies.js";
 import { withFence, bindActor, FenceMismatch, ActorGone, fenceInSync } from "./fence.js";
-import { overdueResolutions } from "./ledger.js";
+import { overdueResolutions, barrierAlert } from "./ledger.js";
 // 빌드가 만들어 박는 값. **손으로 고치지 않는다** — `scripts/build.mjs` 가 다시 쓰고
 // `scripts/test-dist.mjs` 가 서버 값과 화면 값이 같은 원본에서 나왔는지 대조한다.
 import { BUILD_ID } from "./build-id.js";
@@ -2254,8 +2254,11 @@ async function route(req, env, rc) {
       // 운영 경보」. 못 읽으면 경보 쪽으로 기운다(fail-closed).
       let overdue = 1;
       try { overdue = env.LEDGER ? await overdueResolutions(env) : 0; } catch { overdue = 1; }
+      // 만료를 넘긴 자물쇠(장벽)도 사람이 봐야 할 것이다 — 자동으로 넘겨받지 않는다(계획서 §9 ·
+      // 규칙 [R-BK-4]). `barrierAlert` 는 못 읽으면 참이다.
+      const barrierStuck = env.LEDGER ? await barrierAlert(env) : false;
       const cleanupAlert = !!env.LEDGER
-        && (!cl || cl.open_pending > 0 || cl.fail_streak >= CLEANUP_FAIL_ALERT || overdue > 0);
+        && (!cl || cl.open_pending > 0 || cl.fail_streak >= CLEANUP_FAIL_ALERT || overdue > 0 || barrierStuck);
       // 두 DB 의 epoch 이 맞고 전환이 진행 중이 아닌가. 못 읽으면 **거짓**이다(fail-closed).
       const fenceSynced = await fenceInSync(env);
       const r = {

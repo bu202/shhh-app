@@ -111,7 +111,7 @@ function fakeRun({ fail = {}, emptyMain = false, missingTable = null, noFile = f
         const sql = args[args.indexOf("--command") + 1];
         const table = /write_leases/.test(sql) ? "write_leases"
           : /write_fence/.test(sql) ? "write_fence"
-          : /FROM maintenance/.test(sql) ? "maintenance" : "backups";
+          : /^\s*SELECT mode, epoch/.test(sql) ? "maintenance" : "backups";
         if (quiet.d1Fail === table) return { code: 1, out: "", err: "" };
         const results = table === "write_leases" ? [{ n: leases }]
           : table === "write_fence" ? [{ epoch: fence }]
@@ -578,6 +578,7 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
     ["ledger 질의가 실패한다", { d1Fail: "maintenance" }],
     ["주 D1 질의가 실패한다", { d1Fail: "write_fence" }],
     ["임차증 질의가 실패한다", { d1Fail: "write_leases" }],
+    ["남의 자물쇠가 걸려 있다", { maintenance: { barrier_kind: "migration" } }],   // 계획서 §9 옆문
   ];
   for (const [label, q] of cases) {
     const f = fakeRun({ quiet: q });

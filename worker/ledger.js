@@ -252,6 +252,23 @@ export async function drainState(env, now = Date.now()) {
 }
 
 // 옛 이름. **의미가 바뀌었다** — 만료로 걸러내지 않는다.
+// ── 공용 자물쇠(장벽) — 계획서 §9 · 설계서 §9-2 ㄹ · 규칙 [R-BK-3] · [R-BK-4] ─────────────────
+// 운영 명령의 **마지막 쓰기**에 붙이는 조건이다. 자물쇠가 걸려 있으면 그 문장이 0행이 된다 —
+// 확인만 하고 시작하는 방식은 확인 직후에 잡힌 자물쇠를 못 본다(범위 재검토 2).
+export const BARRIER_FREE_SQL =
+  "NOT EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_kind IS NOT NULL)";
+
+// 걸린 자물쇠가 만료를 넘겼나. **자동으로 넘겨받지 않고 경보만 울린다**(규칙 [R-BK-4] — 사본
+// 자물쇠의 넘겨받기 시간 값은 아직 안 쟀다). ⚠️ 못 읽으면 참이다(fail-closed).
+export async function barrierAlert(env, now = Date.now()) {
+  try {
+    const r = await env.LEDGER.prepare(
+      "SELECT barrier_kind, barrier_expires_at FROM maintenance WHERE id = 1").first();
+    // 행이 없으면 `r.barrier_kind` 가 던져 아래 catch 로 간다 — 그것도 「못 읽음」이다.
+    return r.barrier_kind !== null && r.barrier_kind !== undefined && Number(r.barrier_expires_at) < now;
+  } catch { return true; }
+}
+
 export async function activeLeases(env, now = Date.now()) {
   return (await drainState(env, now)).open;
 }
@@ -352,15 +369,15 @@ export const BACKUP_OBJECT_KEY = (id) => `shhh/${id}.enc`;
 //    ⓑ `pending → cancelling → aborted` 3단계 — CAS 가 이미 배타적이라 중간 상태가 하는 일이
 //    없다. 1인 운영·migration 직전 백업이라는 규모에 분산 시스템을 얹지 않는다.
 export const BACKUP_NEXT = {
-  pending: ["uploading", "aborted", "failed"],
-  uploading: ["uploaded", "failed"],
-  uploaded: ["ready", "failed", "deleted"],
-  ready: ["deleted", "failed"],
-  failed: ["deleted"],
+  pending: ["uploading", "aborted", "failed", "discarded"],
+  uploading: ["uploaded", "failed", "discarded"],
+  uploaded: ["ready", "failed", "deleted", "discarded"],
+  ready: ["deleted", "failed", "discarded"],
+  failed: ["deleted", "discarded"],
   aborted: [], deleted: [],
-  // **버림**(ledger 0008 · PWA-4 묶음 4-0 · 설계서 §9-2 ㄹ) — 정상 출구가 없다. 재대조는 객체를 지우고
-  // 확인 시각만 적을 뿐 상태를 옮기지 않는다. ⚠️ **들어오는 길은 아직 없다** — 인계(장벽 넘겨받기)만
-  // 들어올 수 있고, 어느 상태에서 들어오는지는 인계를 만드는 다음 묶음이 정한다(계획서 §8 · R6).
+  // **버림**(ledger 0008 · 설계서 §9-2 ㄹ) — 정상 출구가 없다. 재대조는 객체를 지우고 확인 시각만
+  // 적을 뿐 상태를 옮기지 않는다. ⛔ **들어오는 길은 장벽 넘겨받기(`takeoverBarrier`) 하나뿐이다** —
+  // 위 다섯 출발 상태는 그 묶음만 쓴다(계획서 §9 결정2-가 · 이미 닫힌 `aborted`·`deleted` 는 그대로).
   discarded: [],
 };
 export const backupCanTransition = (from, to) =>

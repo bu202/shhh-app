@@ -57,7 +57,7 @@ function mkRun(LEDGER, put, { onExport, r2Down = false, quiet = {} } = {}) {
       const sql = args[args.indexOf("--command") + 1];
       if (/write_leases/.test(sql)) return d1json([{ n: 0 }]);
       if (/write_fence/.test(sql)) return d1json([{ epoch: 7 }]);
-      if (/FROM maintenance/.test(sql)) return d1json([maint]);
+      if (/^\s*SELECT mode, epoch/.test(sql)) return d1json([maint]);   // 정지 확인 질의만 — 장벽 조건의 하위 질의는 진짜 장부로 간다
       // 그 밖은 전부 inventory 문장 — **실제 ledger DB 에 그대로 던진다.**
       try {
         const st = LEDGER._db.prepare(sql);
@@ -501,6 +501,34 @@ const statuses = (LEDGER) =>
   assert.equal(blocking, 0, t("R12: ★ 닫힌 행이 아직도 막는다 — 보유기간이 무한이 된다"));
 }
 
+// ══ R-장벽. **옆문의 마지막 쓰기** — 남의 자물쇠가 걸려 있으면 발급 · 재대조 상태 옮기기가 0행이다 ══
+// (PWA-4 묶음 4-0b · 계획서 §9). 정지 확인은 가짜 응답으로 **통과시키고**, 진짜 장부에 자물쇠를
+// 걸어 둔다 — 확인 직후에 자물쇠가 잡힌 경우와 같다. 막는 것은 확인이 아니라 그 문장이어야 한다.
+{
+  const LEDGER = makeLedger(), put = new Map();
+  LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = 'migration', barrier_owner = 'other',"
+    + " barrier_expires_at = 9e15, barrier_generation = 1 WHERE id = 1").run();
+  const inv = makeInventory({ ledgerDb: "shhh-ledger" }, mkRun(LEDGER, put));
+  const r = await runBackup({ env: ENV, run: mkRun(LEDGER, put), inventory: inv });
+  assert.equal(r.ok, false, t("R-장벽: 남의 자물쇠 중에 백업이 성공했다"));
+  assert.equal(r.code, "inventory", t(`R-장벽: 발급 문장이 아닌 곳에서 멈췄다 (${r.code}) — 가드를 재지 못한다`));
+  assert.equal(LEDGER._db.prepare("SELECT COUNT(*) n FROM backups").get().n, 0,
+    t("R-장벽: ★ 남의 자물쇠 중에 백업 행이 발급됐다"));
+  assert.equal(put.size, 0, t("R-장벽: 남의 자물쇠 중에 객체를 올렸다"));
+  // 재대조 — 객체가 없는 발급 행이 있어도 중단으로 닫지 않는다.
+  const BKX = "ab".repeat(16);
+  LEDGER._db.prepare("INSERT INTO backups (backup_id, snapshot_at, created_at, status, object_key)"
+    + " VALUES (?, 1, 1, 'pending', ?)").run(BKX, objectKeyFor(BKX));
+  await reconcile({ env: ENV, run: mkRun(LEDGER, put), inventory: inv, now: Date.now() });
+  assert.equal(rowOf(LEDGER, BKX).status, "pending", t("R-장벽: ★ 남의 자물쇠 중에 재대조가 행을 닫았다"));
+  // 자물쇠를 풀면 같은 재대조가 닫는다 — 위 0행이 자물쇠 때문이었음을 확인한다.
+  LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL,"
+    + " barrier_expires_at = NULL WHERE id = 1").run();
+  await reconcile({ env: ENV, run: mkRun(LEDGER, put), inventory: inv, now: Date.now() });
+  assert.equal(rowOf(LEDGER, BKX).status, "aborted", t("R-장벽: 자물쇠가 없는데도 재대조가 닫지 못했다"));
+}
+
 await rm(tmp, { recursive: true, force: true });
+
 console.log(`test-ops-race: ${n}개 통과 — 생산자↔수동 reconcile↔크론 교차 · 업로드 권리 CAS · `
   + `진행 중 업로드는 시간만으로 안 닫는다 · 25행 이후 기아 없음 · Node 런타임 계약`);

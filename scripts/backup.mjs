@@ -29,7 +29,7 @@ import { pathToFileURL } from "node:url";
 // ⚠️ **전이표와 객체 키의 원본은 `worker/ledger.js` 다.** 정리 크론(Workers)과 이 도구(Node)가
 //    같은 규칙을 써야 하는데, 두 곳에 적으면 갈라진다 — 갈라진 날 한쪽은 표에 없는 전이를
 //    받아들이고 다른 쪽은 있지도 않은 키를 묻는다.
-import { BACKUP_NEXT, backupCanTransition, backupFroms, BACKUP_OBJECT_KEY } from "../worker/ledger.js";
+import { BACKUP_NEXT, backupCanTransition, backupFroms, BACKUP_OBJECT_KEY, BARRIER_FREE_SQL } from "../worker/ledger.js";
 
 // ── 두 DB 와 「그 안에 반드시 있어야 하는 표」 ────────────────────────────
 // export 가 **성공했는데 비어 있는** 경우를 잡는 것이 이 목록의 일이다. wrangler 는 빈 덤프도
@@ -190,13 +190,16 @@ export async function quiescence({ cfg, run }) {
   let maint, leases, fence;
   try {
     maint = (await askD1(run, cfg.ledgerDb,
-      "SELECT mode, epoch, drained_at, pending_transition FROM maintenance WHERE id = 1"))[0];
+      "SELECT mode, epoch, drained_at, pending_transition, barrier_kind FROM maintenance WHERE id = 1"))[0];
     leases = (await askD1(run, cfg.ledgerDb, "SELECT COUNT(*) AS n FROM write_leases"))[0];
     fence = (await askD1(run, cfg.mainDb, "SELECT epoch FROM write_fence WHERE id = 1"))[0];
   } catch { return { ok: false, why: "unreadable" }; }
   if (!maint || !leases || !fence) return { ok: false, why: "unreadable" };
   if (maint.mode === "open") return { ok: false, why: "open" };
   if (maint.pending_transition) return { ok: false, why: "transition" };
+  // 남의 자물쇠(장벽)가 걸려 있다 — 이 도구는 아직 자물쇠 주인이 아니다(자물쇠 위로 옮기는 것은
+  // 다음 묶음 · 계획서 §9). 발급 문장에도 같은 조건이 있다 — 여기는 일찍 멈추려는 것이다.
+  if (maint.barrier_kind !== null && maint.barrier_kind !== undefined) return { ok: false, why: "barrier" };
   if (maint.drained_at === null || maint.drained_at === undefined) return { ok: false, why: "no_drain" };
   if (Number(leases.n) !== 0) return { ok: false, why: "live_lease" };
   if (Number(fence.epoch) !== Number(maint.epoch)) return { ok: false, why: "epoch" };
@@ -308,11 +311,12 @@ export const makeInventory = (cfg, run) => ({
     if (changed !== 1) throw new Error(`backup inventory: ${what} 가 ${changed}행을 바꿨다`);
   },
   insertPending(id, snapshotAt, epoch, fingerprint) {
+    // ⛔ 장벽이 걸려 있으면 0행 → `execOne` 이 던진다(옆문의 마지막 쓰기 · 계획서 §9).
     return this.execOne(`INSERT INTO backups (backup_id, snapshot_at, created_at, status,`
       + ` maintenance_epoch, key_fingerprint)`
-      + ` VALUES (${sqlValue(id, "id")}, ${sqlValue(snapshotAt, "int")},`
+      + ` SELECT ${sqlValue(id, "id")}, ${sqlValue(snapshotAt, "int")},`
       + ` ${sqlValue(snapshotAt, "int")}, 'pending', ${sqlValue(epoch, "int")},`
-      + ` ${sqlValue(fingerprint, "fp")})`, "insertPending");
+      + ` ${sqlValue(fingerprint, "fp")} WHERE ${BARRIER_FREE_SQL}`, "insertPending");
   },
   // **업로드 권리를 딴다**(2026-08-28 · 위협 88). `r2 object put` 직전에 이것이 1행을 바꿔야
   // 올릴 수 있다. reconciler 의 `pending → aborted` 와 **같은 행의 같은 상태**를 두고 다투므로
@@ -388,7 +392,7 @@ export const makeInventory = (cfg, run) => ({
       + ` deletion_checked_at = ${sqlValue(at, "int")}`
       + (to === "deleted" ? `, deleted_at = ${sqlValue(at, "int")}` : "")
       + ` WHERE backup_id = ${sqlValue(id, "id")} AND status = ${sqlValue(from, "status")}`
-      + ` AND ${froms(to)}`));
+      + ` AND ${froms(to)} AND ${BARRIER_FREE_SQL}`));
   },
 });
 

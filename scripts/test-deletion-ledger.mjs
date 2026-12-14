@@ -23,7 +23,7 @@ import {
 import {
   setMode, markDrained, reconcile, removeStalePending, mergeDeletions, restoreTargets,
   scanUserMarks, restoreGate, beginRestore, RESTORE_CONDITIONS, RESTORE_STATE, reopenReport,
-  drainReport, restorePreflight,
+  drainReport, restorePreflight, resolveStaleLeases, acquireBarrier, releaseBarrier, takeoverBarrier, barrierAlert,
 } from "../worker/ops.js";
 import { makeD1, makeLedger, asRequest } from "./_d1.mjs";
 
@@ -952,9 +952,293 @@ const call = (env, token, path, method = "GET") => worker.fetch(new Request("htt
   }
 }
 
+
+// ══ K. 공용 자물쇠(장벽) — PWA-4 묶음 4-0b · 계획서 §9 · 설계서 §9-2 ㄹ · 규칙 [R-BK-3] · [R-BK-4] ══
+//
+// 결정1-가: 자물쇠는 지금 점검 전환(점검으로 돌리기 → 진행 중 일 비우기) 위에 얹는다.
+// 결정2-가: 넘겨받기는 죽은 주인의 **그 세대** 사본만 버린다.
+{
+  const gate = (env) => lrows(env, "SELECT mode, epoch, drained_at, barrier_kind, barrier_owner,"
+    + " barrier_expires_at, barrier_generation FROM maintenance WHERE id = 1")[0];
+  const NOW = 1_800_000_000_000;
+  const TTL = 600e3;
+
+  // ── 장벽-1. 열림에서 잡으면 세대가 오르고, 점검으로 돌고, 비움 확인까지 간다.
+  {
+    const env = makeEnv();
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    assert.equal(r.ok, true, t("장벽-1: 열림에서 자물쇠를 못 잡았다 " + JSON.stringify(r)));
+    assert.equal(r.generation, 1, t("장벽-1: 세대가 1 로 오르지 않았다"));
+    assert.equal(r.drained, true, t("장벽-1: 진행 중 일이 없는데 비움 확인이 안 됐다"));
+    const g = gate(env);
+    assert.equal(g.mode, "maintenance", t("장벽-1: 잡았는데 점검으로 안 돌았다"));
+    assert.ok(g.drained_at !== null, t("장벽-1: 비움 표시가 없다"));
+    assert.deepEqual([g.barrier_kind, g.barrier_owner, g.barrier_expires_at], ["backup", "run-a", NOW + TTL],
+      t("장벽-1: 종류 · 주인 · 만료 시각이 안 적혔다"));
+    // 비움 표시가 서면 손님 임차증이 0행이다(점검 중 읽기도 닫힌다 — 계획서 §9 결정 1 의 대가).
+    assert.equal(await acquireLease(env, LEASE_MODES_REQUEST), null, t("장벽-1: 자물쇠 뒤에 손님 임차증이 나갔다"));
+  }
+
+  // ── 장벽-2. 열림이 아니면 잡지 않는다 · 이미 걸려 있으면 두 번째는 진다.
+  {
+    const env = makeEnv();
+    await setMode(env, "maintenance");
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    assert.equal(r.ok, false, t("장벽-2: 점검 중인데 자물쇠를 잡았다"));
+    assert.equal(gate(env).barrier_generation, 0, t("장벽-2: 못 잡았는데 세대가 올랐다"));
+
+    const env2 = makeEnv();
+    const [a, b] = await Promise.all([
+      acquireBarrier(env2, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW }),
+      acquireBarrier(env2, { kind: "migration", owner: "run-b", ttlMs: TTL, now: NOW }),
+    ]);
+    const wins = [a, b].filter((x) => x.ok);
+    assert.equal(wins.length, 1, t("장벽-2: 동시에 둘 다 자물쇠를 잡았다 " + JSON.stringify([a, b])));
+    const lost = [a, b].find((x) => !x.ok);
+    assert.equal(lost.code, "barrier_lost", t("장벽-2: 진 쪽의 답이 barrier_lost 가 아니다 " + JSON.stringify(lost)));
+    assert.equal(gate(env2).barrier_generation, 1, t("장벽-2: 세대가 한 번보다 많이 올랐다"));
+  }
+
+  // ── 장벽-3. 잘못된 값으로는 시작하지 않는다(설정 없음).
+  {
+    const env = makeEnv();
+    for (const bad of [{ kind: "nope", owner: "x", ttlMs: TTL }, { kind: "backup", owner: "", ttlMs: TTL },
+                       { kind: "backup", owner: "x", ttlMs: 0 }, { kind: "backup", owner: "x" }]) {
+      const r = await acquireBarrier(env, { ...bad, now: NOW });
+      assert.equal(r.ok, false, t("장벽-3: 잘못된 값으로 잡혔다 " + JSON.stringify(bad)));
+      assert.equal(r.code, "config", t("장벽-3: 잘못된 값의 답이 config 가 아니다"));
+    }
+    assert.equal(gate(env).mode, "open", t("장벽-3: 시작 안 했는데 점검으로 돌았다"));
+  }
+
+  // ── 장벽-4. 진행 중 일이 있으면 비움 확인을 안 하고, 끝난 뒤 주인이 다시 부르면 된다.
+  {
+    const env = makeEnv();
+    const lease = await acquireLease(env, LEASE_MODES_REQUEST);
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    assert.equal(r.ok, true, t("장벽-4: 자물쇠를 못 잡았다"));
+    assert.equal(r.drained, false, t("장벽-4: 진행 중 임차증이 있는데 비움 확인이 됐다"));
+    await releaseLease(env, lease);
+    const d = await markDrained(env, NOW, { barrier: { owner: "run-a", generation: r.generation } });
+    assert.equal(d.drained, true, t("장벽-4: 주인이 다시 부른 비움 확인이 안 됐다 " + JSON.stringify(d)));
+  }
+
+  // ── 장벽-5. 「내가 주인이고 세대가 그대로」일 때만 풀린다 · 푼 뒤 열림으로 돌아간다.
+  {
+    const env = makeEnv();
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    const wrong = await releaseBarrier(env, { owner: "run-b", generation: r.generation, now: NOW });
+    assert.equal(wrong.ok, false, t("장벽-5: 남이 자물쇠를 풀었다"));
+    const stale = await releaseBarrier(env, { owner: "run-a", generation: r.generation - 1, now: NOW });
+    assert.equal(stale.ok, false, t("장벽-5: 옛 세대로 자물쇠를 풀었다"));
+    assert.equal(gate(env).barrier_owner, "run-a", t("장벽-5: 진 풀기가 칸을 지웠다"));
+    const ok = await releaseBarrier(env, { owner: "run-a", generation: r.generation, now: NOW });
+    assert.equal(ok.ok, true, t("장벽-5: 주인이 못 풀었다 " + JSON.stringify(ok)));
+    const g = gate(env);
+    assert.deepEqual([g.mode, g.barrier_kind, g.barrier_owner, g.barrier_expires_at, g.barrier_generation],
+      ["open", null, null, null, 1], t("장벽-5: 푼 뒤 모양이 틀리다(세대는 남아야 한다) " + JSON.stringify(g)));
+  }
+
+  // ── 장벽-6. 옆문 — 남의 자물쇠가 걸려 있으면 운영 명령이 마지막 쓰기에서 진다.
+  //    ⚠️ 표식은 **진짜 흐름으로** 만든다 — 가짜 표식은 키 검사에서 먼저 멈춰 가드까지 안 간다
+  //    (첫 판이 그래서 돌연변이 M276 · M277 이 살았다).
+  {
+    const env = makeEnv();
+    const gone = await mkUser(env, "bar-gone"), alive = await mkUser(env, "bar-alive");
+    const mGone = await deletionMark(env, gone.uid), mAlive = await deletionMark(env, alive.uid);
+    const ls = await acquireLease(env);
+    await markPending(env, ls, mGone); await markPending(env, ls, mAlive);
+    await releaseLease(env, ls);
+    env.DB._db.exec(`DELETE FROM users WHERE id = '${gone.uid}'`);
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: Date.now() });
+    assert.equal(r.drained, true, t("장벽-6: 준비 — 비움 확인이 안 됐다"));
+    await assert.rejects(setMode(env, "open"), t("장벽-6: 남의 자물쇠 중에 점검 전환이 됐다"));
+    await assert.rejects(setMode(env, "maintenance"), t("장벽-6: 남의 자물쇠 중에 점검 재전환이 됐다"));
+    const d = await markDrained(env, NOW);
+    assert.equal(d.drained, false, t("장벽-6: 남의 자물쇠 중에 비움 확인이 됐다"));
+    const g = gate(env);
+    assert.deepEqual([g.mode, g.barrier_owner, g.barrier_generation], ["maintenance", "run-a", r.generation],
+      t("장벽-6: 옆문이 자물쇠 상태를 바꿨다"));
+    // 삭제 표식 승격 — 계정이 없는 미확정 표식이 있어도 승격되지 않는다.
+    const rec = await reconcile(env);
+    assert.equal(rec.promoted, 0, t("장벽-6: 남의 자물쇠 중에 승격했다고 한다 " + JSON.stringify(rec)));
+    assert.equal(lcount(env, `WHERE mark = '${mGone}' AND confirmed_at IS NOT NULL`), 0,
+      t("장벽-6: ★ 남의 자물쇠 중에 삭제 표식이 승격됐다"));
+    // 계정이 살아 있는 미확정 표식(오래된 것)도 지워지지 않는다.
+    const rm = await removeStalePending(env, [mAlive], { confirmedByOperator: true });
+    assert.equal(lcount(env, `WHERE mark = '${mAlive}'`), 1,
+      t("장벽-6: ★ 남의 자물쇠 중에 미확정 표식이 지워졌다 " + JSON.stringify(rm)));
+    const rs = await resolveStaleLeases(env, { operatorRef: "ops-2026-12-13", reasonCode: "worker_terminated", now: NOW });
+    assert.equal(rs.ok, false, t("장벽-6: 남의 자물쇠 중에 묵은 임차증 해제가 돌았다"));
+    assert.equal(gate(env).barrier_owner, "run-a", t("장벽-6: 묵은 임차증 해제가 자물쇠를 건드렸다"));
+    assert.equal(lrows(env, "SELECT pending_transition p FROM maintenance WHERE id = 1")[0].p, null,
+      t("장벽-6: ★ 남의 자물쇠 중에 묵은 임차증 해제가 문을 물었다"));
+  }
+
+  // ── 장벽-7. 넘겨받기 — 사본 자물쇠는 시간 값이 아직 없어 언제나 config · 공사 자물쇠는 사람만 · 만료 전 not_expired.
+  {
+    const env = makeEnv();
+    await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    const c = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
+    assert.deepEqual([c.ok, c.code], [false, "config"], t("장벽-7: 시간 값 없이 사본 자물쇠를 넘겨받았다 " + JSON.stringify(c)));
+    const early = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW, confirmedByOperator: true });
+    assert.equal(early.code, "config", t("장벽-7: config 와 not_expired 가 겹치면 config 를 먼저 답한다"));
+    assert.equal(gate(env).barrier_owner, "run-a", t("장벽-7: 막힌 넘겨받기가 주인을 바꿨다"));
+
+    const env2 = makeEnv();
+    const m = await acquireBarrier(env2, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });
+    const notYet = await takeoverBarrier(env2, { owner: "op", ttlMs: TTL, now: NOW + TTL - 1, confirmedByOperator: true });
+    assert.equal(notYet.code, "not_expired", t("장벽-7: 만료 전에 공사 자물쇠를 넘겨받았다 " + JSON.stringify(notYet)));
+    const auto = await takeoverBarrier(env2, { owner: "op", ttlMs: TTL, now: NOW + TTL + 1 });
+    assert.equal(auto.ok, false, t("장벽-7: 사람 확인 없이 공사 자물쇠를 넘겨받았다"));
+    assert.equal(gate(env2).barrier_generation, m.generation, t("장벽-7: 막힌 넘겨받기가 세대를 올렸다"));
+  }
+
+  // ── 장벽-8. 넘겨받기는 한 묶음 — 세대 올리기 · 주인 바꾸기 · 그 세대의 사본만 버림으로(결정2-가).
+  {
+    const env = makeEnv();
+    const m = await acquireBarrier(env, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });
+    const g0 = m.generation;
+    const add = (id, status, gen, extra = "") => env.LEDGER._db.prepare(
+      "INSERT INTO backups (backup_id, snapshot_at, created_at, status, barrier_generation, main_db_hash,"
+      + " ledger_db_hash, object_key, object_bytes, object_hash, maintenance_epoch, key_fingerprint, deleted_at)"
+      + " VALUES (?, 1, 1, ?, ?, 'h', 'h', 'k-' || ?, 1, 'h', 0, 'f', ?)")
+      .run(id, status, gen, id, status === "deleted" ? 5 : null);
+    for (const s of ["pending", "uploading", "uploaded", "ready", "failed", "aborted", "deleted"]) add("g-" + s, s, g0);
+    add("old-ready", "ready", g0 - 1);   // 앞 회차에 정상으로 끝난 사본 — 살아야 한다
+    add("no-gen", "ready", null);
+    const r = await takeoverBarrier(env, { owner: "op", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
+    assert.equal(r.ok, true, t("장벽-8: 만료 뒤 사람이 공사 자물쇠를 못 넘겨받았다 " + JSON.stringify(r)));
+    assert.equal(r.generation, g0 + 1, t("장벽-8: 세대가 하나 오르지 않았다"));
+    const st = Object.fromEntries(lrows(env, "SELECT backup_id, status, discarded_at FROM backups")
+      .map((x) => [x.backup_id, x.status]));
+    for (const s of ["pending", "uploading", "uploaded", "ready", "failed"])
+      assert.equal(st["g-" + s], "discarded", t(`장벽-8: 죽은 세대의 ${s} 사본이 버려지지 않았다`));
+    assert.equal(st["g-aborted"], "aborted", t("장벽-8: 이미 닫힌 중단 사본을 건드렸다"));
+    assert.equal(st["g-deleted"], "deleted", t("장벽-8: 이미 닫힌 지워짐 사본을 건드렸다"));
+    assert.equal(st["old-ready"], "ready", t("장벽-8: ★ 앞 회차의 정상 사본까지 버렸다(결정2-가 위반)"));
+    assert.equal(st["no-gen"], "ready", t("장벽-8: 세대 없는 사본을 버렸다"));
+    const g = gate(env);
+    assert.deepEqual([g.barrier_owner, g.barrier_generation], ["op", g0 + 1], t("장벽-8: 주인 · 세대가 안 바뀌었다"));
+    // 늦게 돌아온 옛 주인의 풀기는 0행이다.
+    const late = await releaseBarrier(env, { owner: "run-a", generation: g0, now: NOW });
+    assert.equal(late.ok, false, t("장벽-8: 넘겨받은 뒤 옛 주인이 자물쇠를 풀었다"));
+    // 둘이 동시에 넘겨받으면 세대는 한 번만 오르고 진 쪽은 takeover_lost 다.
+    const env2 = makeEnv();
+    await acquireBarrier(env2, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });
+    const both = await Promise.all(["op1", "op2"].map((o) =>
+      takeoverBarrier(env2, { owner: o, ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true })));
+    assert.equal(both.filter((x) => x.ok).length, 1, t("장벽-8: 둘 다 넘겨받았다 " + JSON.stringify(both)));
+    assert.equal(both.find((x) => !x.ok).code, "takeover_lost", t("장벽-8: 진 쪽의 답이 takeover_lost 가 아니다"));
+    assert.equal(gate(env2).barrier_generation, 2, t("장벽-8: 세대가 한 번보다 많이 올랐다"));
+  }
+
+  // ── 장벽-9. 넘겨받기 묶음은 반쪽이 남지 않는다 — 버림 쓰기가 실패하면 주인 · 세대도 그대로다.
+  {
+    const env = makeEnv();
+    const m = await acquireBarrier(env, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });
+    env.LEDGER._db.exec("CREATE TRIGGER boom BEFORE UPDATE OF status ON backups"
+      + " BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    env.LEDGER._db.prepare("INSERT INTO backups (backup_id, snapshot_at, created_at, status, barrier_generation)"
+      + " VALUES ('p', 1, 1, 'pending', ?)").run(m.generation);
+    const r = await takeoverBarrier(env, { owner: "op", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
+    assert.equal(r.ok, false, t("장벽-9: 묶음이 실패했는데 성공이라 했다"));
+    assert.equal(r.code, "ledger_error", t("장벽-9: 장부 쓰기 실패의 답이 ledger_error 가 아니다"));
+    const g = gate(env);
+    assert.deepEqual([g.barrier_owner, g.barrier_generation], ["run-a", m.generation],
+      t("장벽-9: ★ 버림이 실패했는데 주인 · 세대가 바뀌었다(옛 세대가 정상 백업인 채 남는다)"));
+  }
+
+  // ── 장벽-11. 진 넘겨받기는 사본을 버리지 않는다 — 넘겨받기가 읽은 뒤 옛 주인이 정상으로 풀면
+  //    그 세대 사본은 **멀쩡한 백업**이다(풀기는 세대를 안 올린다). 버림은 새 주인이 이겼을 때만.
+  {
+    const env = makeEnv();
+    const m = await acquireBarrier(env, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });
+    env.LEDGER._db.prepare("INSERT INTO backups (backup_id, snapshot_at, created_at, status, barrier_generation,"
+      + " main_db_hash, ledger_db_hash, object_key, object_bytes, object_hash, maintenance_epoch, key_fingerprint)"
+      + " VALUES ('good', 1, 1, 'ready', ?, 'h', 'h', 'k', 1, 'h', 0, 'f')").run(m.generation);
+    const realBatch = env.LEDGER.batch.bind(env.LEDGER);
+    let fired = false;
+    env.LEDGER.batch = async (stmts) => {
+      if (!fired) { fired = true; await releaseBarrier(env, { owner: "run-a", generation: m.generation, now: NOW }); }
+      return realBatch(stmts);
+    };
+    const r = await takeoverBarrier(env, { owner: "op", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
+    assert.ok(fired, t("장벽-11: 배리어가 안 걸렸다"));
+    assert.equal(r.code, "takeover_lost", t("장벽-11: 옛 주인이 먼저 풀었는데 넘겨받기가 이겼다 " + JSON.stringify(r)));
+    assert.equal(lrows(env, "SELECT status FROM backups WHERE backup_id = 'good'")[0].status, "ready",
+      t("장벽-11: ★ 진 넘겨받기가 멀쩡한 백업을 버렸다"));
+  }
+
+  // ── 장벽-12. 점검 전환이 중간에 실패해도 「자물쇠는 걸렸는데 열림」이 남지 않는다(검토 1 · 차단).
+  {
+    const env = makeEnv();
+    const realPrepare = env.LEDGER.prepare.bind(env.LEDGER);
+    let broke = false;
+    env.LEDGER.prepare = (sql) => {
+      if (!broke && /INSERT INTO transitions/.test(sql)) { broke = true; throw new Error("ledger down"); }
+      return realPrepare(sql);
+    };
+    const r = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    env.LEDGER.prepare = realPrepare;
+    assert.ok(broke, t("장벽-12: 배리어가 안 걸렸다"));
+    assert.equal(r.ok, false, t("장벽-12: 전환이 실패했는데 성공이라 했다"));
+    const g = gate(env);
+    assert.equal(g.barrier_kind, null, t("장벽-12: ★ 전환이 실패했는데 자물쇠가 걸려 있다"));
+    assert.equal(await acquireLease(env, LEASE_MODES_REQUEST), null,
+      t("장벽-12: ★ 실패 뒤 손님 임차증이 나간다 — 닫힌 쪽으로 남지 않았다"));
+  }
+
+  // ── 장벽-13. 둘 다 점검 전환을 지난 뒤 자물쇠 문장에 닿아도 하나만 이긴다 — 막는 것은 자물쇠
+  //    문장의 「자물쇠 없음」 조건이다(전환 쪽 가드가 못 잡는 순서). B 가 A 의 전환 **전에** 열림을
+  //    읽었다는 것을 낡은 읽기 한 번으로 재현하고, A 의 자물쇠 문장 직전에 B 를 끝까지 돌린다.
+  {
+    const env = makeEnv();
+    const realPrepare = env.LEDGER.prepare.bind(env.LEDGER);
+    let staleOnce = false, fired = false, rB = null;
+    env.LEDGER.prepare = (sql) => {
+      if (staleOnce && /^SELECT mode, epoch, drained_at, pending_transition FROM maintenance/.test(sql)) {
+        staleOnce = false;
+        return { first: async () => ({ mode: "open", epoch: 0, drained_at: null, pending_transition: null }) };
+      }
+      const st = realPrepare(sql);
+      if (!fired && /SET barrier_kind = \?/.test(sql)) {
+        fired = true;
+        const bind = st.bind.bind(st);
+        st.bind = (...a) => { const b = bind(...a); const run = b.run.bind(b);
+          b.run = async () => { staleOnce = true;
+            rB = await acquireBarrier(env, { kind: "migration", owner: "run-b", ttlMs: TTL, now: NOW });
+            return run(); };
+          return b; };
+      }
+      return st;
+    };
+    const rA = await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    env.LEDGER.prepare = realPrepare;
+    assert.ok(fired && rB, t("장벽-13: 배리어가 안 걸렸다"));
+    assert.equal(rB.ok, true, t("장벽-13: 준비 — B 가 자물쇠를 못 잡았다 " + JSON.stringify(rB)));
+    assert.deepEqual([rA.ok, rA.code], [false, "barrier_lost"],
+      t("장벽-13: ★ 이미 걸린 자물쇠 위에 A 가 또 잡았다 " + JSON.stringify(rA)));
+    assert.equal(gate(env).barrier_owner, "run-b", t("장벽-13: 자물쇠 주인이 바뀌었다"));
+  }
+
+  // ── 장벽-10. 만료가 지난 자물쇠는 경보다(자동 넘겨받기 없음) · 못 읽으면 경보다.
+  {
+    const env = makeEnv();
+    assert.equal(await barrierAlert(env, NOW), false, t("장벽-10: 자물쇠가 없는데 경보다"));
+    await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
+    assert.equal(await barrierAlert(env, NOW + TTL - 1), false, t("장벽-10: 만료 전인데 경보다"));
+    assert.equal(await barrierAlert(env, NOW + TTL + 1), true, t("장벽-10: 만료가 지났는데 경보가 없다"));
+    assert.equal(gate(env).barrier_owner, "run-a", t("장벽-10: 경보가 자물쇠를 넘겨받았다"));
+    const broken = { LEDGER: { prepare: () => { throw new Error("down"); } } };
+    assert.equal(await barrierAlert(broken, NOW), true, t("장벽-10: 장부를 못 읽었는데 경보가 아니다"));
+  }
+}
+
 console.log(`test-deletion-ledger: ${n}개 통과 — 표식 HMAC · saga 실패 매트릭스 · lease/epoch fencing · `
   + `promote-only reconciliation · stale pending 5조건 · ledger 병합(방향·충돌·검증) · `
   + `재삭제 대상 고유 UID · 복원 금지 gate 9조건(질의로만 참이 되는 noActiveLeases 포함) · confirmed 만 정리 · `
   + `T78 pending 도 fencing · 확정은 일회성(보유기간이 안 밀린다) · `
   + `T82 drain 증거가 mode·epoch·신규 lease 와 결속 · `
-  + `T87 lease context(ledger 발급 epoch · 문자열·위조 거부 · epoch 인자 0개)`);
+  + `T87 lease context(ledger 발급 epoch · 문자열·위조 거부 · epoch 인자 0개) · `
+  + `장벽 1~13(잡기 · 풀기 · 넘겨받기 한 묶음 · 옆문 · 만료 경보)`);

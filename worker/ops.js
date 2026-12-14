@@ -8,7 +8,9 @@
 import { fenceEpoch, fenceInSync } from "./fence.js";
 export { fenceEpoch, fenceInSync };
 import { activeLeases, drainState, pendingTotalCount, DELETION_KEY_VERSION, CONFIRMED_RETENTION,
-         DELETION_MARKERS, deletionEvidenceUsable } from "./ledger.js";
+         DELETION_MARKERS, deletionEvidenceUsable, BARRIER_FREE_SQL, barrierAlert,
+         backupFroms } from "./ledger.js";
+export { barrierAlert };
 
 // 표식 함수는 **여기서 만든다.** 밖에서 받지 않는다 — 받는 순간 그 인자가 곧 우회로다(위협 44).
 // 지원하는 버전이 하나뿐이라 배열도 하나지만, 형태를 유지해 두면 회전할 때 여기만 는다.
@@ -40,7 +42,7 @@ async function setFenceEpoch(env, targetEpoch) {
 }
 
 
-export async function setMode(env, mode, { now = Date.now() } = {}) {
+export async function setMode(env, mode, { now = Date.now(), barrier = null } = {}) {
   if (!MODES.includes(mode)) throw new Error("unknown mode: " + mode);
   const cur = await gateRow(env);
 
@@ -50,7 +52,7 @@ export async function setMode(env, mode, { now = Date.now() } = {}) {
     "SELECT * FROM transitions WHERE state <> 'committed' ORDER BY started_at LIMIT 1").first();
   if (open) {
     await resumeTransition(env, open, now);
-    return await setMode(env, mode, { now });     // 정리됐으니 원래 요청을 다시 판정한다
+    return await setMode(env, mode, { now, barrier });     // 정리됐으니 원래 요청을 다시 판정한다
   }
 
   if (cur && cur.mode === "restore_closed" && READS_USER_DATA.has(mode)) {
@@ -79,10 +81,15 @@ export async function setMode(env, mode, { now = Date.now() } = {}) {
   const target = cur.epoch + 1;
   const claimed = await env.LEDGER.prepare(
     `UPDATE maintenance SET pending_transition = ?
-      WHERE id = 1 AND mode = ? AND epoch = ? AND pending_transition IS NULL`)
-    .bind(tid, cur.mode, cur.epoch).run();
+      WHERE id = 1 AND mode = ? AND epoch = ? AND pending_transition IS NULL AND ${BARRIER_MINE_SQL}`)
+    .bind(tid, cur.mode, cur.epoch, ...barrierArgs(barrier)).run();
+  // ⛔ **남의 자물쇠(장벽)가 걸려 있으면 위 문장이 0행이다**(옆문 · 계획서 §9). 막는 것은 그
+  //    문장 하나이고, 여기서는 이유만 가른다 — 앞에 검사를 하나 더 두면 둘 다 잴 수 없게 된다.
+  // ⚠️ 두 경우 모두 `code: "contended"` — 장부 오류와 갈라 읽게 한다(`acquireBarrier` 가 패배로 읽는다).
+  if (!(claimed.meta && claimed.meta.changes) && !barrierMine(await barrierRow(env), barrier))
+    throw Object.assign(new Error("장벽이 걸려 있다 — 장벽 주인만 점검 상태를 바꾼다"), { code: "contended" });
   if (!(claimed.meta && claimed.meta.changes))
-    throw new Error("유지보수 전환이 경합했다 — 판정에 쓴 epoch 이 이미 바뀌었다. 다시 판정한다");
+    throw Object.assign(new Error("유지보수 전환이 경합했다 — 판정에 쓴 epoch 이 이미 바뀌었다. 다시 판정한다"), { code: "contended" });
   await env.LEDGER.prepare(
     `INSERT INTO transitions (transition_id, source_epoch, target_epoch, target_mode, state, started_at, updated_at)
      VALUES (?, ?, ?, ?, 'started', ?, ?)`)
@@ -128,6 +135,126 @@ export async function resumeTransition(env, tr, now = Date.now()) {
 const gateRow = (env) => env.LEDGER.prepare(
   "SELECT mode, epoch, drained_at, pending_transition FROM maintenance WHERE id = 1").first();
 
+// ── 공용 자물쇠(장벽) — PWA-4 묶음 4-0b · 계획서 §9 · 설계서 §9-2 ㄹ · 규칙 [R-BK-3] · [R-BK-4] ──
+//
+// 무엇인가: 사본 뜨기 · 표 다시 짜기가 같이 쓰는 자물쇠다. **지금 점검 전환 위에 얹는다**
+// (결정1-가) — 멈추기 · 비우기 · 울타리는 `setMode`·`markDrained` 가 그대로 하고, 자물쇠는 그 위에
+// **주인 · 세대 · 만료 시각 · 넘겨받기**만 더한다.
+// ⚠️ 열쇠 교체 자물쇠는 아직 없다 — 점검으로 돌리지 않는 다른 종류라 나중에 만든다.
+// 답은 운영 도구의 실패 모양 `{ ok:false, step, code }` 이고 이름은 규칙 [R-BK-4] 의 것이다.
+export const BARRIER_KINDS = ["backup", "migration"];
+// 사본 자물쇠를 몇 분 뒤에 넘겨받나 — **아직 안 쟀다**(설계서 §13 뒤 단계 표). 값이 생기기
+// 전에는 넘겨받기가 언제나 `config` 이고 경보만 울린다. ⛔ 짐작한 값을 넣지 않는다.
+export const BACKUP_TAKEOVER_MS = null;
+
+const barrierRow = (env) => env.LEDGER.prepare(
+  "SELECT barrier_kind, barrier_owner, barrier_expires_at, barrier_generation FROM maintenance WHERE id = 1")
+  .first();
+const barrierMine = (row, b) => !row || row.barrier_kind === null || row.barrier_kind === undefined
+  || (!!b && row.barrier_owner === b.owner && Number(row.barrier_generation) === Number(b.generation));
+// 「자물쇠가 없거나 내 것일 때만」. 주인이 없으면 두 자리표에 NULL 이 들어가 둘째 갈래가 거짓이다.
+const BARRIER_MINE_SQL =
+  "(barrier_kind IS NULL OR (barrier_owner = ? AND barrier_generation = ?))";
+const barrierArgs = (b) => [b ? b.owner : null, b ? b.generation : null];
+const fail = (step, code) => ({ ok: false, step, code });
+
+export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now() } = {}) {
+  if (!BARRIER_KINDS.includes(kind) || typeof owner !== "string" || !owner
+      || !Number.isFinite(ttlMs) || ttlMs <= 0) return fail("input", "config");
+  // ⛔ **점검으로 먼저 돌리고, 자물쇠를 그 뒤에 적는다**(검토 1 · 차단). 거꾸로면 자물쇠 칸을 적은
+  //    뒤 전환이 실패할 때 「자물쇠는 걸렸는데 열림」이 남는다 — 손님 임차증 문은 자물쇠를 안 보므로
+  //    그 사이 쓰기가 그대로 흐른다. 이 순서면 어디서 죽어도 남는 것은 「점검 중 · 자물쇠 없음」
+  //    (닫힌 쪽)이다. 설계서 §12-2 ㄹ 의 1(잡는다) → 2(비었는지 확인) 순서는 그대로다.
+  let cur;
+  try { cur = await gateRow(env); } catch { return fail("read", "ledger_error"); }
+  if (!cur || cur.mode !== "open") return fail("mode", "not_open");
+  try { await setMode(env, "maintenance", { now }); }
+  catch (e) {
+    // 다른 실행과 겹쳐 진 것은 패배다. 그 밖의 실패는 장부 오류다(닫힌 쪽으로 남는다).
+    return e && e.code === "contended" ? fail("transition", "barrier_lost") : fail("maintenance", "ledger_error");
+  }
+  // 자물쇠 문장 — 점검 중 · 자물쇠 없음 · 진행 중 전환 없음을 **한 문장**으로 확인하며 적는다.
+  let won;
+  try {
+    won = await env.LEDGER.prepare(
+      `UPDATE maintenance SET barrier_kind = ?, barrier_owner = ?, barrier_expires_at = ?,
+              barrier_generation = barrier_generation + 1
+        WHERE id = 1 AND mode = 'maintenance' AND barrier_kind IS NULL AND pending_transition IS NULL`)
+      .bind(kind, owner, now + ttlMs).run();
+  } catch { return fail("acquire", "ledger_error"); }
+  if (!(won.meta && won.meta.changes === 1)) {
+    let row = null;
+    try { row = await barrierRow(env); } catch { return fail("acquire", "ledger_error"); }
+    return row && row.barrier_kind ? fail(row.barrier_kind, "barrier_lost") : fail("mode", "not_open");
+  }
+  let generation;
+  try {
+    const row = await barrierRow(env);
+    if (!row || row.barrier_owner !== owner) return fail("acquire", "barrier_lost");
+    generation = Number(row.barrier_generation);
+  } catch { return fail("acquire", "ledger_error"); }
+  // 비움을 확인한다 — 주인만 통과한다. 안 비었으면 주인이 `markDrained(env, now, { barrier })` 를
+  // 다시 부른다(진행 중 요청이 끝나기를 기다린다).
+  let d;
+  try { d = await markDrained(env, now, { barrier: { owner, generation } }); }
+  catch { return { ...fail("drain", "ledger_error"), generation }; }
+  return { ok: true, generation, drained: d.drained === true, activeLeases: d.activeLeases };
+}
+
+// 「내가 주인이고 세대가 그대로」일 때만 칸 셋을 비우고, **그 뒤에** 열림으로 돌린다.
+// 비운 뒤 죽으면 점검 상태로 남는다 — 닫힌 쪽으로 실패한다(사람이 연다).
+export async function releaseBarrier(env, { owner, generation, now = Date.now() } = {}) {
+  let r;
+  try {
+    r = await env.LEDGER.prepare(
+      `UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL, barrier_expires_at = NULL
+        WHERE id = 1 AND barrier_owner = ? AND barrier_generation = ?`)
+      .bind(owner ?? null, generation ?? null).run();
+  } catch { return fail("release", "ledger_error"); }
+  // 늦게 돌아온 옛 주인의 풀기는 0행이다 — 지금 주인과 세대를 사람이 확인한다.
+  if (!(r.meta && r.meta.changes === 1)) return fail("release", "takeover_lost");
+  try { await setMode(env, "open", { now }); }
+  catch { return fail("reopen", "ledger_error"); }
+  return { ok: true };
+}
+
+// 넘겨받기 — **한 묶음**: 세대 올리기 · 주인 바꾸기 · 죽은 세대의 사본을 버림으로.
+// 그 사이에 죽으면 옛 세대가 정상 백업인 채로 남으므로 갈라 보내지 않는다(설계서 §9-2 ㄹ).
+// 버리는 것은 **그 세대의 행만**이다(결정2-가) — 앞 회차에 정상으로 끝난 사본은 남는다.
+// 넘겨받은 실행은 그 뒤 보통 `releaseBarrier` 로 푼다.
+export async function takeoverBarrier(env, { owner, ttlMs, now = Date.now(), confirmedByOperator = false } = {}) {
+  if (typeof owner !== "string" || !owner || !Number.isFinite(ttlMs) || ttlMs <= 0)
+    return fail("input", "config");
+  let row;
+  try { row = await barrierRow(env); } catch { return fail("read", "ledger_error"); }
+  if (!row || !row.barrier_kind) return fail("none", "no_barrier");
+  // 넘겨받기 문장 앞의 검사 — 패배가 아니라 막은 검사의 답이다. 겹치면 `config` 를 먼저 답한다.
+  if (row.barrier_kind === "backup" && BACKUP_TAKEOVER_MS === null) return fail("takeover_value", "config");
+  // ⛔ 공사 자물쇠는 시간 값과 무관하게 **사람만** 넘겨받는다(규칙 [R-MIG-1]).
+  if (row.barrier_kind === "migration" && confirmedByOperator !== true) return fail("operator", "config");
+  if (!(Number(row.barrier_expires_at) < now)) return fail("expiry", "not_expired");
+  const g = Number(row.barrier_generation);
+  let out;
+  try {
+    out = await env.LEDGER.batch([
+      env.LEDGER.prepare(
+        `UPDATE maintenance SET barrier_owner = ?, barrier_generation = barrier_generation + 1,
+                barrier_expires_at = ?
+          WHERE id = 1 AND barrier_kind = ? AND barrier_owner = ? AND barrier_generation = ?
+            AND barrier_expires_at < ?`)
+        .bind(owner, now + ttlMs, row.barrier_kind, row.barrier_owner, g, now),
+      // 새 주인이 **실제로 이겼을 때만** 버린다 — 진 넘겨받기가 남의 세대를 버리지 않는다.
+      env.LEDGER.prepare(
+        `UPDATE backups SET status = 'discarded', discarded_at = ?
+          WHERE barrier_generation = ? AND ${backupFroms("discarded")}
+            AND EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_owner = ? AND barrier_generation = ?)`)
+        .bind(now, g, owner, g + 1),
+    ]);
+  } catch { return fail("takeover", "ledger_error"); }
+  if (!(out[0].meta && out[0].meta.changes === 1)) return fail("takeover", "takeover_lost");
+  return { ok: true, generation: g + 1, discarded: Number((out[1].meta && out[1].meta.changes) || 0) };
+}
+
 // ⚠️ **보고서에 유효기간을 두지 않는다.** 두려던 이유는 「사람이 보고서를 들고 있다가 나중에
 //    쓰는 것」을 막기 위해서였는데, 그건 애초에 보고서를 **받아서 믿을 때만** 생기는 위험이다.
 //    지금 `setMode` 는 보고서를 받지 않고 그 자리에서 다시 판정한다 — 낡을 값 자체가 없다.
@@ -162,7 +289,7 @@ const gateRow = (env) => env.LEDGER.prepare(
 //    이 저장소는 **같은 무늬로 두 번 뚫렸다** — `restoreGate(state)` 와 `reopenReport(markFns)`.
 //    「이번엔 안전하다」는 다음 사람이 조건을 하나 더 얹을 때 무너진다. 경합은 테스트가
 //    **저장소 계층을 가로채서** 만든다(T82-b2·T82-c) — 운영 코드에 문을 내지 않는다.
-export async function markDrained(env, now = Date.now()) {
+export async function markDrained(env, now = Date.now(), { barrier = null } = {}) {
   const cur = await gateRow(env);
   if (cur.mode === "open")
     return { drained: false, why: "open 에서는 drain 을 인증하지 않는다 — 요청이 자유롭게 들어온다" };
@@ -171,8 +298,8 @@ export async function markDrained(env, now = Date.now()) {
   const r = await env.LEDGER.prepare(
     `UPDATE maintenance SET drained_at = ?
       WHERE id = 1 AND mode = ? AND epoch = ? AND mode <> 'open'
-        AND NOT EXISTS (SELECT 1 FROM write_leases)`)
-    .bind(now, cur.mode, cur.epoch).run();
+        AND NOT EXISTS (SELECT 1 FROM write_leases) AND ${BARRIER_MINE_SQL}`)
+    .bind(now, cur.mode, cur.epoch, ...barrierArgs(barrier)).run();
   if (!(r.meta && r.meta.changes === 1))
     return { drained: false, why: "drain 인증이 경합했다 — 게이트가 바뀌었거나 작업이 다시 돈다" };
   return { drained: true, activeLeases: 0, drainedAt: now };
@@ -237,12 +364,16 @@ export async function reconcile(env, { now = Date.now(), pageSize = 500 } = {}) 
     if (live.has(row.mark)) { kept.push(row.mark); continue; }   // 계정이 살아 있다 → 그대로 둔다
     promoted.push(row.mark);
   }
+  // ⚠️ 장벽이 걸려 있으면 0행이다(옆문 · 계획서 §9) — 그래서 **바뀐 행만** 승격으로 센다.
+  let done = 0;
   for (const m of promoted) {
-    await env.LEDGER.prepare(
-      "UPDATE deletions SET confirmed_at = ?, expires_at = ? WHERE mark = ? AND confirmed_at IS NULL")
+    const r = await env.LEDGER.prepare(
+      `UPDATE deletions SET confirmed_at = ?, expires_at = ? WHERE mark = ? AND confirmed_at IS NULL
+         AND ${BARRIER_FREE_SQL}`)
       .bind(now, now + CONFIRMED_RETENTION, m).run();
+    if (r.meta && r.meta.changes === 1) done++;
   }
-  return { ok: true, scanned: live.size, promoted: promoted.length, kept: kept.length };
+  return { ok: true, scanned: live.size, promoted: done, kept: kept.length + promoted.length - done };
 }
 
 // ── stale pending 의 수동 제거 ───────────────────────────────────────────
@@ -284,7 +415,7 @@ export async function removeStalePending(env, marks, { now = Date.now(), confirm
       `DELETE FROM deletions
         WHERE mark = ?1 AND confirmed_at IS NULL
           AND EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND mode = ?2 AND epoch = ?3)
-          AND NOT EXISTS (SELECT 1 FROM write_leases)`)
+          AND NOT EXISTS (SELECT 1 FROM write_leases) AND ${BARRIER_FREE_SQL}`)
       .bind(m, gate.mode, gate.epoch).run();
     if (r.meta && r.meta.changes === 1) removed.push(m);
     else refused.push(m);
@@ -613,7 +744,7 @@ export async function resolveStaleLeases(env, opts = {}) {
   const rid = "resolve-" + crypto.randomUUID();
   const claimed = await env.LEDGER.prepare(
     `UPDATE maintenance SET pending_transition = ?
-      WHERE id = 1 AND mode = ? AND epoch = ? AND pending_transition IS NULL`)
+      WHERE id = 1 AND mode = ? AND epoch = ? AND pending_transition IS NULL AND barrier_kind IS NULL`)
     .bind(rid, gate.mode, gate.epoch).run();
   if (!(claimed.meta && claimed.meta.changes))
     return no("신규 lease 를 막지 못했다 — 다른 전환이나 해제가 진행 중이다");

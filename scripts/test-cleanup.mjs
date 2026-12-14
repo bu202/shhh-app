@@ -473,6 +473,15 @@ function seed(env, now) {
   assert.equal(row(env).fail_streak, 0, t("T49: 복구했는데 연속 실패가 안 내려갔다"));
   assert.equal(row(env).last_error, null, t("T49: 복구했는데 마지막 오류가 남아 있다"));
   assert.equal((await ready(env)).cleanupAlert, false, t("T49: 복구했는데 경보가 안 꺼진다"));
+  // ⑤-2. **만료를 넘긴 자물쇠(장벽)도 경보다** — 자동으로 넘겨받지 않고 경보만 울린다(계획서 §9 ·
+  //       규칙 [R-BK-4]). 만료 전이면 경보가 아니다(늘 켜져 있으면 아무도 안 본다).
+  env.LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = 'backup', barrier_owner = 'x',"
+    + " barrier_expires_at = ?, barrier_generation = 1 WHERE id = 1").run(Date.now() + 3600e3);
+  assert.equal((await ready(env)).cleanupAlert, false, t("T49: 만료 전 자물쇠인데 경보가 켜졌다"));
+  env.LEDGER._db.prepare("UPDATE maintenance SET barrier_expires_at = 1 WHERE id = 1").run();
+  assert.equal((await ready(env)).cleanupAlert, true, t("T49: ★ 만료를 넘긴 자물쇠인데 경보가 꺼져 있다"));
+  env.LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL,"
+    + " barrier_expires_at = NULL WHERE id = 1").run();
 
   // ⑥ **「모른다」를 「괜찮다」로 읽지 않는다.** ledger 는 붙어 있는데 상태를 못 읽으면 경보다.
   const env3 = env0();
