@@ -30,6 +30,7 @@ import { pathToFileURL } from "node:url";
 //    같은 규칙을 써야 하는데, 두 곳에 적으면 갈라진다 — 갈라진 날 한쪽은 표에 없는 전이를
 //    받아들이고 다른 쪽은 있지도 않은 키를 묻는다.
 import { BACKUP_NEXT, backupCanTransition, backupFroms, BACKUP_OBJECT_KEY, BARRIER_FREE_SQL } from "../worker/ledger.js";
+import { acquireBarrier, releaseBarrier, barrierIsMine } from "../worker/ops.js";
 
 // ── 두 DB 와 「그 안에 반드시 있어야 하는 표」 ────────────────────────────
 // export 가 **성공했는데 비어 있는** 경우를 잡는 것이 이 목록의 일이다. wrangler 는 빈 덤프도
@@ -186,20 +187,24 @@ const askD1 = async (run, db, sql) => {
   if (r.code !== 0) throw new Error("d1 질의 실패");
   return rowsOf(r.out);
 };
-export async function quiescence({ cfg, run }) {
+export async function quiescence({ cfg, run, mine = null }) {
   let maint, leases, fence;
   try {
     maint = (await askD1(run, cfg.ledgerDb,
-      "SELECT mode, epoch, drained_at, pending_transition, barrier_kind FROM maintenance WHERE id = 1"))[0];
+      "SELECT mode, epoch, drained_at, pending_transition, barrier_kind, barrier_owner, barrier_generation"
+      + " FROM maintenance WHERE id = 1"))[0];
     leases = (await askD1(run, cfg.ledgerDb, "SELECT COUNT(*) AS n FROM write_leases"))[0];
     fence = (await askD1(run, cfg.mainDb, "SELECT epoch FROM write_fence WHERE id = 1"))[0];
   } catch { return { ok: false, why: "unreadable" }; }
   if (!maint || !leases || !fence) return { ok: false, why: "unreadable" };
   if (maint.mode === "open") return { ok: false, why: "open" };
   if (maint.pending_transition) return { ok: false, why: "transition" };
-  // 남의 자물쇠(장벽)가 걸려 있다 — 이 도구는 아직 자물쇠 주인이 아니다(자물쇠 위로 옮기는 것은
-  // 다음 묶음 · 계획서 §9). 발급 문장에도 같은 조건이 있다 — 여기는 일찍 멈추려는 것이다.
-  if (maint.barrier_kind !== null && maint.barrier_kind !== undefined) return { ok: false, why: "barrier" };
+  // 자물쇠(장벽)가 걸려 있으면 **내 것일 때만** 통과한다(주인 · 세대 같음 · 계획서 §10). `mine` 이
+  // 없으면(드라이런) 자물쇠가 있는 것만으로 거절한다.
+  const held = maint.barrier_kind !== null && maint.barrier_kind !== undefined;
+  if (held && !(mine && maint.barrier_owner === mine.owner
+                && Number(maint.barrier_generation) === Number(mine.generation)))
+    return { ok: false, why: "barrier" };
   if (maint.drained_at === null || maint.drained_at === undefined) return { ok: false, why: "no_drain" };
   if (Number(leases.n) !== 0) return { ok: false, why: "live_lease" };
   if (Number(fence.epoch) !== Number(maint.epoch)) return { ok: false, why: "epoch" };
@@ -296,6 +301,11 @@ const changesOf = (out) => {
   return m && Number.isFinite(Number(m.changes)) ? Number(m.changes) : null;
 };
 
+// 「내가 아직 자물쇠 주인이고 세대가 그대로일 때만」(규칙 [R-BK-4] · 계획서 §10). 주인 id 는 백업 id 다.
+export const ownerSql = (mine) => !mine ? ""
+  : ` AND EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_owner = ${sqlValue(mine.owner, "id")}`
+    + ` AND barrier_generation = ${sqlValue(Number(mine.generation), "int")})`;
+
 export const makeInventory = (cfg, run) => ({
   async exec(sql) {
     const r = await run("npx", ["wrangler", "d1", "execute", cfg.ledgerDb, "--remote",
@@ -310,24 +320,16 @@ export const makeInventory = (cfg, run) => ({
     const changed = changesOf(await this.exec(sql));
     if (changed !== 1) throw new Error(`backup inventory: ${what} 가 ${changed}행을 바꿨다`);
   },
-  insertPending(id, snapshotAt, epoch, fingerprint) {
-    // ⛔ 장벽이 걸려 있으면 0행 → `execOne` 이 던진다(옆문의 마지막 쓰기 · 계획서 §9).
-    return this.execOne(`INSERT INTO backups (backup_id, snapshot_at, created_at, status,`
-      + ` maintenance_epoch, key_fingerprint)`
-      + ` SELECT ${sqlValue(id, "id")}, ${sqlValue(snapshotAt, "int")},`
-      + ` ${sqlValue(snapshotAt, "int")}, 'pending', ${sqlValue(epoch, "int")},`
-      + ` ${sqlValue(fingerprint, "fp")} WHERE ${BARRIER_FREE_SQL}`, "insertPending");
-  },
   // **업로드 권리를 딴다**(2026-08-28 · 위협 88). `r2 object put` 직전에 이것이 1행을 바꿔야
   // 올릴 수 있다. reconciler 의 `pending → aborted` 와 **같은 행의 같은 상태**를 두고 다투므로
   // 둘 중 하나만 이긴다 — 그래서 「`aborted` 인데 객체가 있다」가 만들어질 수 없다.
   // ⛔ **`execOne` 이다.** 0행을 성공으로 넘기면 권리가 없는데 올리게 되고, 그 순간 이 자물쇠는
   //    있으나 마나가 된다.
-  setUploading(id) {
+  setUploading(id, mine) {
     return this.execOne(`UPDATE backups SET status = 'uploading' WHERE backup_id = ${sqlValue(id, "id")}`
-      + ` AND ${froms("uploading")}`, "setUploading");
+      + ` AND ${froms("uploading")}${ownerSql(mine)}`, "setUploading");
   },
-  setUploaded(id, mainHash, ledgerHash, key, expiresAt, bytes, objHash) {
+  setUploaded(id, mainHash, ledgerHash, key, expiresAt, bytes, objHash, mine) {
     return this.execOne(`UPDATE backups SET status = 'uploaded',`
       + ` main_db_hash = ${sqlValue(mainHash, "hash")},`
       + ` ledger_db_hash = ${sqlValue(ledgerHash, "hash")},`
@@ -335,11 +337,11 @@ export const makeInventory = (cfg, run) => ({
       + ` object_bytes = ${sqlValue(bytes, "int")},`
       + ` object_hash = ${sqlValue(objHash, "hash")},`
       + ` expires_expected_at = ${sqlValue(expiresAt, "int")}`
-      + ` WHERE backup_id = ${sqlValue(id, "id")} AND ${froms("uploaded")}`, "setUploaded");
+      + ` WHERE backup_id = ${sqlValue(id, "id")} AND ${froms("uploaded")}${ownerSql(mine)}`, "setUploaded");
   },
-  setReady(id) {
+  setReady(id, mine) {
     return this.execOne(`UPDATE backups SET status = 'ready' WHERE backup_id = ${sqlValue(id, "id")}`
-      + ` AND ${froms("ready")}`, "setReady");
+      + ` AND ${froms("ready")}${ownerSql(mine)}`, "setReady");
   },
   // 복원 **가능성 증명**의 영수증. 상태는 안 바꾼다 — `ready` 와 다른 사실이기 때문이다.
   setVerified(id, at, version) {
@@ -400,6 +402,84 @@ export const makeInventory = (cfg, run) => ({
 // 표와 문장이 갈라지고, 갈라진 날 DB 는 표에 없는 전이를 조용히 받아들인다.
 const froms = backupFroms;
 
+// ── 통역사 — 명령줄로 장부 연결 흉내 내기(계획서 §10 결정3-가) ──────────────────────
+// 4-0b 의 자물쇠 함수를 **그대로** 부르려고 `env.LEDGER` · `env.DB` 모양을 만든다. 값은 자리표
+// `?` · `?N` 에 **글자로** 끼운다 — 정수는 숫자로, 문자열은 작은따옴표를 두 번 써서, 그 밖은 던진다.
+// ⚠️ **묶음은 문장을 `;` 로 이어 명령 한 번으로 보낸다.** 그것이 원격에서 「다 되거나 다 안 된다」인지는
+//    **재지 않았다**(근거 R8) — 재기 전에는 실제 원격 장부에서 자물쇠 사본을 돌리지 않는다.
+export function sqlLiteral(v) {
+  if (v === null) return "NULL";
+  if (typeof v === "number" && Number.isSafeInteger(v)) return String(v);
+  if (typeof v === "string" && !/[\u0000-\u001f\u007f]/.test(v)) return "'" + v.replace(/'/g, "''") + "'";
+  throw new Error("통역사가 끼울 수 없는 값이다");
+}
+export function fillSql(sql, args) {
+  let i = 0, used = 0, numbered = false, anon = false;
+  // 작은따옴표 글자 안의 `?` 는 자리표가 아니다 — 그대로 둔다. 번호 자리표와 익명 자리표를 섞으면 던진다.
+  const out = sql.replace(/'(?:[^']|'')*'|\?(\d+)?/g, (m, n) => {
+    if (m[0] === "'") return m;
+    if (n) numbered = true; else anon = true;
+    if (numbered && anon) throw new Error("번호 자리표와 익명 자리표를 섞었다");
+    const k = n ? Number(n) - 1 : i++;
+    if (k >= args.length) throw new Error("자리표보다 값이 적다");
+    used = Math.max(used, k + 1);
+    return sqlLiteral(args[k]);
+  });
+  if (used !== args.length) throw new Error("자리표와 값의 개수가 다르다");
+  return out;
+}
+export function makeCliEnv({ cfg, run }) {
+  const side = (db) => {
+    const exec = async (sql) => {
+      const r = await run("npx", ["wrangler", "d1", "execute", db, "--remote", "--json", "--command", sql]);
+      if (r.code !== 0) throw new Error("d1 질의 실패");
+      const p = typeof r.out === "string" ? JSON.parse(r.out) : r.out;
+      return Array.isArray(p) ? p : [p];
+    };
+    const stmt = (sql, args) => ({
+      _sql: () => fillSql(sql, args),
+      bind: (...a) => stmt(sql, a),
+      async first() { const o = await exec(fillSql(sql, args)); return ((o[0] && o[0].results) || [])[0] ?? null; },
+      async all() { const o = await exec(fillSql(sql, args)); return { results: (o[0] && o[0].results) || [] }; },
+      async run() { const o = await exec(fillSql(sql, args)); return { meta: (o[0] && o[0].meta) || {} }; },
+    });
+    return {
+      prepare: (sql) => stmt(sql, []),
+      async batch(stmts) {
+        const o = await exec(stmts.map((x) => x._sql()).join(";\n"));
+        if (o.length !== stmts.length) throw new Error("묶음의 답 개수가 문장 수와 다르다");
+        return o.map((x) => ({ meta: (x && x.meta) || {}, results: (x && x.results) || [] }));
+      },
+    };
+  };
+  return { LEDGER: side(cfg.ledgerDb), DB: side(cfg.mainDb) };
+}
+
+// 백업 도구가 쓰는 자물쇠 — 기본값. 시험은 같은 모양의 가짜를 주입한다.
+export function cliBarrier(cfg, run) {
+  const env = makeCliEnv({ cfg, run });
+  return {
+    // 잡기와 **같은 묶음**에 사본 행을 미리 적는다 — 정해진 객체 이름 · 방금 적힌 자물쇠 세대 · 점검 세대.
+    acquire: ({ owner, ttlMs, now, pre }) => acquireBarrier(env, {
+      kind: "backup", owner, ttlMs, now,
+      alsoInClaim: [env.LEDGER.prepare(
+        `INSERT INTO backups (backup_id, snapshot_at, created_at, status, maintenance_epoch, key_fingerprint,
+                              object_key, barrier_generation)
+         SELECT ?, ?, ?, 'pending', epoch, ?, ?, barrier_generation FROM maintenance
+          WHERE id = 1 AND barrier_kind = 'backup' AND barrier_owner = ?`)
+        .bind(owner, pre.snapshotAt, pre.snapshotAt, pre.fingerprint, pre.objectKey, owner)],
+    }),
+    // 실패 · 중단 기록은 풀기와 **같은 묶음**이고 풀기 **앞**이다 — 「내가 아직 주인일 때만」.
+    release: (mine, rec, now) => releaseBarrier(env, {
+      owner: mine.owner, generation: mine.generation, now,
+      alsoInRelease: rec ? [env.LEDGER.prepare(
+        `UPDATE backups SET status = ?, last_error_code = ? WHERE backup_id = ? AND ${froms(rec.to)}`
+        + ownerSql(mine)).bind(rec.to, rec.code, mine.owner)] : [],
+    }),
+    isMine: (mine) => barrierIsMine(env, mine),
+  };
+}
+
 // ── 본체 ─────────────────────────────────────────────────────────────────
 // 돌려주는 것은 **영수증 하나**다. 던지지 않는다 — 부르는 쪽(사람)이 코드로 읽는다.
 //   { ok, backupId, step, code, bytes }
@@ -407,7 +487,7 @@ const froms = backupFroms;
 //          upload_verify | inventory
 export async function runBackup({
   env = process.env, now = Date.now(), run = realRunner, dryRun = false,
-  inventory, log = () => {},
+  inventory, barrier, log = () => {},
 } = {}) {
   const { cfg, miss } = readConfig(env);
   if (miss.length) {
@@ -425,50 +505,90 @@ export async function runBackup({
   // ── 정지 확인. **inventory 행을 만들기도 전이다** ──
   // 여기서 막히면 남는 것이 하나도 없어야 한다 — 행을 먼저 만들면 「멈추지 않아서 안 한」
   // 백업이 표식 정리를 막는 행으로 쌓인다.
-  const q = await quiescence({ cfg, run });
-  if (!q.ok) {
-    log(`두 DB 가 멈춘 상태가 아니다: ${q.why}`);
-    return { ok: false, step: "quiescence", code: "quiescence", why: q.why };
+  // 사본 자물쇠의 경보 시각 길이 — 담당자가 **반드시** 넣는다(계획서 §10 결정4-가 · 짐작한 값을 박지 않는다).
+  // 드라이런은 자물쇠를 잡지 않으므로 묻지 않는다.
+  const ttlMs = Number(env.BACKUP_BARRIER_TTL_MS);
+  if (!dryRun && !(Number.isSafeInteger(ttlMs) && ttlMs > 0)) {
+    log("백업 설정이 없다: BACKUP_BARRIER_TTL_MS");
+    return { ok: false, step: "config", code: "config", missing: ["BACKUP_BARRIER_TTL_MS"] };
   }
 
   const id = randomBytes(16).toString("hex");
+  const objectKey = objectKeyFor(id);
   const inv = inventory || makeInventory(cfg, run);
-  const dir = await mkdtemp(path.join(tmpdir(), "shhh-backup-"));
-  // **결과가 불확실한** 실패. 객체가 생겼는지 모르므로 표식 정리를 계속 막는다.
-  const fail = async (step, code) => {
-    // 기록이 실패해도 **결과는 실패**다. 「기록 못 했으니 성공으로 치자」가 없어야 한다.
-    if (!dryRun) { try { await inv.fail(id, code); } catch { /* 아래에서 실패로 끝난다 */ } }
-    log(`실패: ${step}`);
-    return { ok: false, backupId: id, step, code };
-  };
-  // **업로드 명령을 한 번도 내지 않은** 실패. 객체가 없다는 것을 우리가 안다.
-  // ⚠️ 이 함수를 부르는 자리는 전부 `r2 object put` **앞**이어야 한다 — 뒤에서 부르면
-  //    「부재를 증명했다」가 거짓이 되고, 고아 객체가 아무도 모르게 남는다.
-  const abort = async (step, code) => {
-    if (!dryRun) { try { await inv.abort(id, code); } catch { /* 아래에서 실패로 끝난다 */ } }
-    log(`중단: ${step}`);
-    return { ok: false, backupId: id, step, code };
-  };
-  try {
-    // ── 0. **pending 을 먼저 적는다.** ──
-    // 여기서 죽으면 `pending` 행이 남고, 그 행은 삭제 표식 정리를 **막는다**(`BACKUP_BLOCKS_SQL`).
-    // 그게 맞는 방향이다 — 객체가 생겼는지 우리가 모르는 상태이기 때문이다.
-    if (!dryRun) {
-      try { await inv.insertPending(id, now, q.epoch, k.fingerprint); }
-      catch { log("inventory 기록 실패"); return { ok: false, backupId: id, step: "inventory", code: "inventory" }; }
-    }
+  const bar = dryRun ? null : (barrier || cliBarrier(cfg, run));
+  let mine = null;
 
-    // ── 1~2. 두 DB export. **하나라도 실패하면 전체 실패다.** ──
+  // **자물쇠를 잡는다**(설계서 §12-2 ㄹ 1 · 2). 잡기와 같은 묶음에 사본 행을 미리 적는다 — 정해진
+  // 객체 이름 · 그 자물쇠 세대(§9-2 ㄹ 선등록). 그래서 어느 순간에도 「이 세대가 만든 사본」이 장부에 있다.
+  if (bar) {
+    const got = await bar.acquire({ owner: id, ttlMs, now,
+                                    pre: { snapshotAt: now, fingerprint: k.fingerprint, objectKey } });
+    if (!got.ok) {
+      log(`자물쇠를 못 잡았다: ${got.code}`);
+      // 잡았는데 비우기 표시에서 실패했으면(세대가 있다) 그대로 둔다 — 아래 풀기를 지나야 한다.
+      // 잡혔는지 모르면(잡은 뒤 세대를 못 읽었다) 풀 수도 없다 — 자물쇠가 남았을 수 있다고 그대로 말한다.
+      // 만료 경보가 사람을 부른다(4-0b).
+      if (got.generation === undefined)
+        return { ok: false, backupId: id, step: "barrier", code: got.code,
+                 ...(got.held === "unknown" ? { released: false } : {}) };
+    }
+    mine = { owner: id, generation: got.generation };
+  }
+
+  // 실패 · 중단은 **풀기와 같은 묶음**이다(설계서 §12-2 ㄹ 5 · 규칙 [R-BK-1]). 그 묶음이 안 되면
+  // 자물쇠가 남고 넘겨받기가 푼다 — 여기서 따로 풀려고 하지 않는다.
+  const finish = async (to, step, code) => {
+    let released = null;
+    if (bar) {
+      // 풀기가 던져도 결과로 바꾼다 — 바깥 예외 처리에서 두 번 풀지 않게.
+      const r = await Promise.resolve().then(() => bar.release(mine, { to, code }, Date.now()))
+        .catch(() => ({ ok: false, code: "ledger_error" }));
+      released = r.ok;
+      if (!r.ok) log(`자물쇠를 못 풀었다: ${r.code}`);
+    }
+    log(`${to === "failed" ? "실패" : "중단"}: ${step}`);
+    return { ok: false, backupId: id, step, code, ...(bar ? { released } : {}) };
+  };
+  const fail = (step, code) => finish("failed", step, code);
+  // 바깥 단계 앞뒤의 「아직 내 자물쇠인가」(규칙 [R-BK-4]). 아니면 넘겨받겼다 — 내 기록은 이미 버림이고
+  // 자물쇠도 내 것이 아니므로 아무것도 쓰지 않고 멈춘다.
+  const stillMine = async () => !bar || await bar.isMine(mine);
+  const lost = (step) => { log(`자물쇠를 잃었다: ${step}`); return { ok: false, backupId: id, step, code: "barrier_lost" }; };
+  const abort = (step, code) => finish("aborted", step, code);
+
+  // ⛔ **예상 밖 예외도 실패다** — 잡은 뒤 무엇이 던지든 실패 기록과 풀기를 한 묶음으로 낸다(설계서 §12-2
+  // ㄹ 5). 올리기를 시작했으면 「실패(모름)」, 아니면 「중단(올린 적 없음)」이다.
+  let uploadStarted = false;
+  try {
+    return await body();
+  } catch (e) {
+    log(`예상 밖 오류: ${e && e.message}`);
+    if (!bar) throw e;
+    if (!await Promise.resolve().then(() => bar.isMine(mine)).catch(() => false)) return lost("unexpected");
+    return await finish(uploadStarted ? "failed" : "aborted", "unexpected", "unexpected");
+  }
+
+  async function body() {
+  const q = await quiescence({ cfg, run, mine });
+  if (!q.ok) {
+    log(`두 DB 가 멈춘 상태가 아니다: ${q.why}`);
+    if (!bar) return { ok: false, step: "quiescence", code: "quiescence", why: q.why };
+    return { ...(await abort("quiescence", "quiescence")), why: q.why };
+  }
+
+
+  const dir = await mkdtemp(path.join(tmpdir(), "shhh-backup-"));
+  try {
     const dumps = {};
     for (const [which, db] of [["main", cfg.mainDb], ["ledger", cfg.ledgerDb]]) {
+      // 내려받기마다 앞에서 주인을 본다(규칙 [R-BK-4]) — 첫 내려받기 중에 넘겨받겼으면 둘째를 시작하지 않는다.
+      if (!await stillMine()) return lost(`${which}_export`);
       const out = path.join(dir, `${which}.sql`);
       const r = await run("npx", ["wrangler", "d1", "export", db, "--remote", "--output", out]);
-      // ⚠️ **`abort` 다.** 여기까지는 `r2 object put` 을 한 번도 실행하지 않았으므로 객체가
-      //    없다는 것을 우리가 안다 — 「모른다」로 적으면 이 행이 영영 표식 정리를 막는다.
       if (r.code !== 0) return await abort(`${which}_export`, `${which}_export`);
       if (!existsSync(out)) return await abort(`${which}_export`, `${which}_export`);
       const size = (await stat(out)).size;
-      // ── 3. 크기·필수 표 검증. 빈 파일과 「표가 빠진」 덤프를 백업이라 부르지 않는다.
       if (size === 0) return await abort("verify", "verify");
       const text = await readFile(out, "utf8");
       for (const tbl of REQUIRED_TABLES[which]) {
@@ -479,9 +599,6 @@ export async function runBackup({
       log(`${which}: ${size} bytes`);
     }
 
-    // ── 4. 암호화. **성공한 뒤에만** 업로드 단계로 간다. ──
-    // AES-256-GCM. nonce 는 매번 CSPRNG 이고 파일 앞에 붙는다. 태그는 뒤에 붙는다.
-    const objectKey = objectKeyFor(id);
     const encFile = path.join(dir, "bundle.enc");
     try {
       const bundle = Buffer.concat([
@@ -498,73 +615,73 @@ export async function runBackup({
       return await abort("encrypt", "encrypt");
     }
 
-    // ── 3-1. **정지를 다시 확인한다**(2026-08-27 · 독립 검토 #3) ──
-    // 위 확인과 여기 사이에 `wrangler d1 export` 가 **두 번** 돈다. 그 사이에 누가 문을 다시
-    // 열면 두 덤프가 서로 다른 시점을 담는데, 옛 코드는 그대로 올려서 **검증된 백업으로
-    // 기록**했다. 검사와 사용이 같은 경계에 있어야 한다는 규칙은 여기에도 적용된다.
-    // ⚠️ **`abort` 다** — 아직 `r2 object put` 을 한 번도 내지 않았으므로 객체가 없다는 것을 안다.
+    // 두 export 사이에 문이 다시 열렸으면 두 덤프가 다른 시점을 담는다 — 내 자물쇠 · 같은 세대를 다시 본다.
+    // 이것이 내려받기 **뒤의** 주인 확인이기도 하다(규칙 [R-BK-4]) — 남의 자물쇠면 「barrier」로 진다.
     {
-      const q2 = await quiescence({ cfg, run });
+      const q2 = await quiescence({ cfg, run, mine });
       if (!q2.ok || q2.epoch !== q.epoch) {
         log(`export 도중에 정지가 풀렸다: ${q2.ok ? "epoch" : q2.why}`);
+        if (bar && !await stillMine()) return lost("quiescence");
         return await abort("quiescence", "quiescence");
       }
     }
 
     if (dryRun) {
-      // ⛔ **원격에는 한 글자도 안 쓴다.** 여기까지가 로컬에서 확인할 수 있는 전부다.
       log("dry-run: 업로드·기록 없음");
       return { ok: true, dryRun: true, backupId: id, step: "encrypt",
                bytes: (await stat(encFile)).size,
                hashes: { main: dumps.main.hash, ledger: dumps.ledger.hash } };
     }
 
-    // 암호문의 크기와 해시. **이 두 값이 없으면 나중에 「그때 올린 그 객체가 맞나」를
-    // 물어볼 수 없다** — reconcile 이 존재만 확인하고 변조를 못 본다.
     const encBytes = (await stat(encFile)).size;
     const encHash = await sha256File(encFile);
 
-    // ── 4-2. **업로드 권리를 딴다**(2026-08-28 · 위협 88) ──
-    // ⚠️ **`r2 object put` 직전이어야 한다.** 앞에 두면 그 사이에 죽었을 때 「올리는 중」인
-    //    행이 남고, 뒤에 두면 이미 올린 뒤라 아무것도 못 막는다.
-    // ⛔ **실패하면 `abort` 도 `fail` 도 부르지 않는다.** 그 행은 이미 남의 것이다 —
-    //    덮어쓰면 상대가 적은 사실(부재 확인)을 우리가 지우는 셈이 된다.
-    try { await inv.setUploading(id); }
+    // 올리기 권리 — 「내 자물쇠일 때만」이 같은 문장에 있다. 0행이면 넘겨받겼거나 닫혔다.
+    try { await inv.setUploading(id, mine); }
     catch {
       log("업로드 권리를 못 땄다 — 그 사이에 이 백업이 닫혔다");
+      if (bar && !await stillMine()) return lost("claim");
+      if (bar) return await abort("claim", "claim");
       return { ok: false, backupId: id, step: "claim", code: "claim" };
     }
 
-    // ── 5. 업로드 ──
+    // 권리를 딴 뒤 올리기 직전에 한 번 더 — 그 사이에 넘겨받겼으면 바깥 일을 시작하지 않는다.
+    if (!await stillMine()) return lost("upload");
+    uploadStarted = true;
     const up = await run("npx", ["wrangler", "r2", "object", "put",
                                  `${cfg.bucket}/${objectKey}`, "--file", encFile, "--remote"]);
-    // ⚠️ **여기부터는 `fail` 이다.** 명령이 실패해도 객체가 생겼을 수 있다(타임아웃·중간 끊김).
-    //    「모른다」는 삭제 허가가 아니므로 이 행은 계속 막는다. reconcile 이 실제로 물어본다.
+    // 올리기의 답을 잃었다 — 올라갔는지 모른다. 실패 기록과 풀기는 한 묶음(설계서 §12-2 ㄹ 5).
     if (up.code !== 0) return await fail("upload", "upload");
 
-    // ── 6. **되읽어 크기·해시까지 맞은 뒤에만** uploaded → ready ──
     const expiresAt = now + BACKUP_TTL_DAYS * 86400e3;
     try { await inv.setUploaded(id, dumps.main.hash, dumps.ledger.hash, objectKey, expiresAt,
-                                encBytes, encHash); }
-    catch { return await fail("inventory", "inventory"); }
-    // ⛔ **stdout 으로 받지 않는다.** `--file` 로 임시 파일에 내려 크기와 해시를 잰다 —
-    //    통째로 문자열에 담으면 큰 백업에서 그대로 죽고, 담긴 값은 평문이 아니어도 메모리에 남는다.
+                                encBytes, encHash, mine); }
+    catch { return bar && !await stillMine() ? lost("inventory") : await fail("inventory", "inventory"); }
     const back = path.join(dir, "verify.enc");
     const got = await probeObject(run, cfg, objectKey, back);
     if (got !== "present") return await fail("upload_verify", "upload_verify");
     if ((await stat(back)).size !== encBytes || (await sha256File(back)) !== encHash)
       return await fail("upload_verify", "upload_verify");
-    try { await inv.setReady(id); }
-    catch { return await fail("inventory", "inventory"); }
+    try { await inv.setReady(id, mine); }
+    catch { return bar && !await stillMine() ? lost("inventory") : await fail("inventory", "inventory"); }
 
+    // 성공해도 **푼다**(설계서 §12-2 ㄹ 5). 못 풀면 사본은 준비됐지만 자물쇠가 남았다고 그대로 말한다.
+    let released = null;
+    if (bar) {
+      const r = await bar.release(mine, null, Date.now());
+      released = r.ok;
+      if (!r.ok) log(`자물쇠를 못 풀었다: ${r.code}`);
+    }
     log(`ready: ${id}`);
     // ⛔ **여기서 migration 을 실행하지 않는다.** 승인은 사람이 따로 한다.
     return { ok: true, backupId: id, step: "ready", objectKey, expiresAt,
              bytes: encBytes,
-             hashes: { main: dumps.main.hash, ledger: dumps.ledger.hash } };
+             hashes: { main: dumps.main.hash, ledger: dumps.ledger.hash },
+             ...(bar ? { released, barrierGeneration: mine.generation } : {}) };
   } finally {
-    // 평문 덤프를 남기지 않는다.
-    await rm(dir, { recursive: true, force: true });
+    // 평문 덤프를 남기지 않는다. 지우기 실패가 결과를 덮지 않게 한다.
+    await rm(dir, { recursive: true, force: true }).catch(() => log("임시 파일을 못 지웠다"));
+  }
   }
 }
 

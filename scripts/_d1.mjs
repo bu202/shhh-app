@@ -117,3 +117,25 @@ export async function asRequest(env, fn) {
   try { return await fn(withFence(env, lease), lease); }
   finally { await releaseLease(env, lease); }
 }
+
+// 가짜 자물쇠(계획서 §10) — 잡기에서 사본 행을 미리 적고(옛 insertPending 기대 그대로), 풀기에서 실패 · 중단
+// 기록을 적는다. 진짜 자물쇠 문장은 test-ops-race(진짜 장부)와 통합 시험이 잰다.
+export function fakeBarrier(inv, { epoch = 7, lostAt = null, releaseFails = false } = {}) {
+  const log = [];
+  return {
+    log,
+    async acquire({ owner, pre }) {
+      log.push("acquire");
+      try { await inv.insertPending(owner, pre.snapshotAt, epoch, pre.fingerprint); }
+      catch { return { ok: false, code: "ledger_error" }; }
+      return { ok: true, generation: 1, drained: true };
+    },
+    async release(mine, rec) {
+      log.push(rec ? `release:${rec.to}` : "release");
+      if (releaseFails) return { ok: false, code: "ledger_error" };
+      if (rec) await inv[rec.to === "failed" ? "fail" : "abort"](mine.owner, rec.code);
+      return { ok: true };
+    },
+    async isMine() { log.push("isMine"); return lostAt === null || --lostAt > 0; },
+  };
+}

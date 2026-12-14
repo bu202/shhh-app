@@ -24,12 +24,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import {
-  runBackup, reconcile, makeInventory, objectKeyFor, MIN_NODE, nodeOk, assertNode,
+  runBackup as runBackupRaw, reconcile, makeInventory, objectKeyFor, MIN_NODE, nodeOk, assertNode,
   REQUIRED_TABLES, REQUIRED_INDEXES,
 } from "./backup.mjs";
 import { reconcileBackups, RECON_LIMIT } from "../worker/cleanup/index.js";
 import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/ledger.js";
 import { makeLedger } from "./_d1.mjs";
+// 이 파일의 백업은 **진짜 자물쇠**를 통역사째 돈다(계획서 §10) — 잡기 · 선등록 · 주인 조건 · 풀기가 전부 진짜
+// 장부의 진짜 SQL 이다. 정지 확인 질의 하나만 가짜 점검 상태(세대 7 · 비움)를 답한다.
+const runBackup = runBackupRaw;
 
 let n = 0;
 const t = (m) => { n++; return m; };
@@ -37,7 +40,7 @@ const t = (m) => { n++; return m; };
 const tmp = await mkdtemp(path.join(tmpdir(), "shhh-race-"));
 const keyFile = path.join(tmp, "key");
 await writeFile(keyFile, Buffer.alloc(32, 7).toString("base64"));
-const ENV = { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
+const ENV = { BACKUP_BARRIER_TTL_MS: "3600000", BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
               BACKUP_R2_BUCKET: "shhh-backups", BACKUP_KEY_FILE: keyFile };
 
 const dump = (which) => [
@@ -57,7 +60,28 @@ function mkRun(LEDGER, put, { onExport, r2Down = false, quiet = {} } = {}) {
       const sql = args[args.indexOf("--command") + 1];
       if (/write_leases/.test(sql)) return d1json([{ n: 0 }]);
       if (/write_fence/.test(sql)) return d1json([{ epoch: 7 }]);
-      if (/^\s*SELECT mode, epoch/.test(sql)) return d1json([maint]);   // 정지 확인 질의만 — 장벽 조건의 하위 질의는 진짜 장부로 간다
+      // 정지 확인 질의만 가짜로 답한다 — 자물쇠 칸 셋은 **진짜 장부**의 값을 싣는다(내 자물쇠인지는 진짜로 잰다).
+      if (/^\s*SELECT mode, epoch, drained_at, pending_transition, barrier_kind/.test(sql)) {
+        const b = LEDGER._db.prepare(
+          "SELECT barrier_kind, barrier_owner, barrier_generation FROM maintenance WHERE id = 1").get();
+        return d1json([{ ...maint, ...b, ...quiet }]);
+      }
+      // 묶음 — 통역사가 문장을 `;` 줄바꿈으로 이어 보낸다. 한 트랜잭션으로 돌린다(원격이 그렇게 도는지는
+      // 재지 않았다 · 근거 R8).
+      const parts = sql.split(/;\n/);
+      if (parts.length > 1) {
+        const db = LEDGER._db;
+        db.exec("BEGIN");
+        try {
+          const out = parts.map((q) => {
+            const st = db.prepare(q);
+            return /^\s*select/i.test(q) ? { results: st.all(), meta: { changes: 0 } }
+              : { results: [], meta: { changes: Number(st.run().changes) } };
+          });
+          db.exec("COMMIT");
+          return { code: 0, err: "", out: JSON.stringify(out) };
+        } catch (e) { db.exec("ROLLBACK"); return { code: 1, out: "", err: String(e && e.message) }; }
+      }
       // 그 밖은 전부 inventory 문장 — **실제 ledger DB 에 그대로 던진다.**
       try {
         const st = LEDGER._db.prepare(sql);
@@ -109,27 +133,48 @@ const statuses = (LEDGER) =>
     t("R0: ★ pending 말고 다른 상태에서도 aborted 로 갈 수 있다 — 부재를 모르는 채로 닫힌다"));
 }
 
-// ══ R1. **생산자 ↔ 수동 reconcile 교차** — aborted 뒤 객체가 생기지 않는다 ══
-// 배리어: `insertPending` 뒤, **첫 export 직전**에 수동 reconcile 을 완주시킨다.
+// ══ R1. **생산자 ↔ 수동 reconcile 교차** — 자물쇠가 걸린 동안 reconcile 은 내 행을 못 닫는다 ══
+// 배리어: 자물쇠를 잡고 사본 행을 미리 적은 뒤, **첫 export 직전**에 수동 reconcile 을 완주시킨다.
+// ⚠️ 자물쇠 전(계획서 §9 이전)에는 여기서 reconcile 이 `pending → aborted` 로 닫았고, 업로드 권리의 CAS 가
+//    둘째 자물쇠였다. 이제 첫째 자물쇠(장벽)가 reconcile 을 막는다 — 둘째 자물쇠는 R1-b 가 따로 잰다.
+{
+  const LEDGER = makeLedger(), put = new Map();
+  const inv = makeInventory({ ledgerDb: "shhh-ledger" }, mkRun(LEDGER, put));
+  let fired = false, out = null;
+  const run = mkRun(LEDGER, put, { onExport: async () => {
+    if (fired) return; fired = true;
+    out = await reconcile({ env: ENV, run: mkRun(LEDGER, put), inventory: inv });
+  } });
+  const r = await runBackup({ env: ENV, run, inventory: inv });
+  const row = rowOf(LEDGER, r.backupId);
+  assert.ok(fired, t("R1: 배리어가 안 걸렸다 — 교차를 재지 못했다"));
+  assert.equal(r.ok, true, t(`R1: ★ 자물쇠를 쥔 백업이 reconcile 때문에 실패했다 (${r.code})`));
+  assert.equal(row.status, "ready", t(`R1: ★ 자물쇠를 쥔 내 행을 reconcile 이 닫았다 (${row.status})`));
+  assert.equal(put.has(objectKeyFor(r.backupId)), true, t("R1: 준비됐다는데 객체가 없다"));
+  assert.equal(r.released, true, t("R1: 성공했는데 자물쇠를 안 풀었다"));
+}
+
+// ══ R1-b. **둘째 자물쇠** — 누가 내 행을 먼저 닫으면 업로드 권리를 못 딴다 ══
+// 배리어: 첫 export 직전에 내 행을 `aborted` 로 직접 닫는다(넘겨받기의 버림과 같은 자리).
 {
   const LEDGER = makeLedger(), put = new Map();
   const inv = makeInventory({ ledgerDb: "shhh-ledger" }, mkRun(LEDGER, put));
   let fired = false;
   const run = mkRun(LEDGER, put, { onExport: async () => {
     if (fired) return; fired = true;
-    await reconcile({ env: ENV, run: mkRun(LEDGER, put), inventory: inv });
+    LEDGER._db.prepare("UPDATE backups SET status = 'aborted' WHERE status = 'pending'").run();
   } });
   const r = await runBackup({ env: ENV, run, inventory: inv });
   const row = rowOf(LEDGER, r.backupId);
   const present = put.has(objectKeyFor(r.backupId));
-  assert.ok(fired, t("R1: 배리어가 안 걸렸다 — 교차를 재지 못했다"));
+  assert.ok(fired, t("R1-b: 배리어가 안 걸렸다"));
   assert.ok(!(row.status === "aborted" && present),
-    t(`R1: ★ aborted 인데 객체가 있다 (status=${row.status} present=${present}) — `
+    t(`R1-b: ★ aborted 인데 객체가 있다 (status=${row.status} present=${present}) — `
       + "삭제 표식 정리가 데이터를 담은 백업을 무시한다"));
-  assert.equal(present, false,
-    t(`R1: ★ reconcile 이 닫은 backup_id 로 업로드가 나갔다 (status=${row.status})`));
-  assert.equal(r.ok, false, t("R1: 권리를 못 땄는데 성공이라 한다"));
-  assert.equal(r.code, "claim", t(`R1: 실패 코드가 claim 이 아니다 (${r.code})`));
+  assert.equal(present, false, t(`R1-b: ★ 닫힌 backup_id 로 업로드가 나갔다 (status=${row.status})`));
+  assert.equal(r.ok, false, t("R1-b: 권리를 못 땄는데 성공이라 한다"));
+  assert.equal(r.code, "claim", t(`R1-b: 실패 코드가 claim 이 아니다 (${r.code})`));
+  assert.equal(r.released, true, t("R1-b: ★ 실패했는데 자물쇠를 안 풀었다"));
 }
 
 // ══ R2. **반대 순서** — 생산자가 먼저 권리를 따면 reconcile 이 못 닫는다 ═══
@@ -144,7 +189,7 @@ const statuses = (LEDGER) =>
     return mkRun(LEDGER, put)(cmd, args);
   };
   const r = await runBackup({ env: ENV, run, inventory: inv });
-  assert.ok(out, t("R2: 배리어가 안 걸렸다"));
+  assert.ok(out, t("R2: 배리어가 안 걸렸다 " + JSON.stringify(r)));
   assert.equal(r.ok, true, t(`R2: ★ 권리를 딴 백업이 실패했다 (${r.code})`));
   assert.equal(rowOf(LEDGER, r.backupId).status, "ready",
     t("R2: ★ 권리를 딴 백업이 ready 로 안 끝났다"));
@@ -501,9 +546,9 @@ const statuses = (LEDGER) =>
   assert.equal(blocking, 0, t("R12: ★ 닫힌 행이 아직도 막는다 — 보유기간이 무한이 된다"));
 }
 
-// ══ R-장벽. **옆문의 마지막 쓰기** — 남의 자물쇠가 걸려 있으면 발급 · 재대조 상태 옮기기가 0행이다 ══
-// (PWA-4 묶음 4-0b · 계획서 §9). 정지 확인은 가짜 응답으로 **통과시키고**, 진짜 장부에 자물쇠를
-// 걸어 둔다 — 확인 직후에 자물쇠가 잡힌 경우와 같다. 막는 것은 확인이 아니라 그 문장이어야 한다.
+// ══ R-장벽. **남의 자물쇠** — 백업은 자물쇠를 못 잡고 아무것도 안 적으며, 재대조도 행을 못 닫는다 ══
+// (PWA-4 묶음 4-0b · 4-0c · 계획서 §9 · §10). 백업 행은 이제 **자물쇠를 잡는 묶음**만 적는다 — 그래서
+// 남의 자물쇠 중에는 잡기에서 멈추고(`barrier_lost`) 행도 객체도 없다.
 {
   const LEDGER = makeLedger(), put = new Map();
   LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = 'migration', barrier_owner = 'other',"
@@ -511,7 +556,9 @@ const statuses = (LEDGER) =>
   const inv = makeInventory({ ledgerDb: "shhh-ledger" }, mkRun(LEDGER, put));
   const r = await runBackup({ env: ENV, run: mkRun(LEDGER, put), inventory: inv });
   assert.equal(r.ok, false, t("R-장벽: 남의 자물쇠 중에 백업이 성공했다"));
-  assert.equal(r.code, "inventory", t(`R-장벽: 발급 문장이 아닌 곳에서 멈췄다 (${r.code}) — 가드를 재지 못한다`));
+  assert.equal(r.code, "barrier_lost", t(`R-장벽: 자물쇠 잡기가 아닌 곳에서 멈췄다 (${r.code})`));
+  assert.equal(LEDGER._db.prepare("SELECT barrier_owner o FROM maintenance WHERE id = 1").get().o, "other",
+    t("R-장벽: ★ 남의 자물쇠를 건드렸다"));
   assert.equal(LEDGER._db.prepare("SELECT COUNT(*) n FROM backups").get().n, 0,
     t("R-장벽: ★ 남의 자물쇠 중에 백업 행이 발급됐다"));
   assert.equal(put.size, 0, t("R-장벽: 남의 자물쇠 중에 객체를 올렸다"));
@@ -526,6 +573,156 @@ const statuses = (LEDGER) =>
     + " barrier_expires_at = NULL WHERE id = 1").run();
   await reconcile({ env: ENV, run: mkRun(LEDGER, put), inventory: inv, now: Date.now() });
   assert.equal(rowOf(LEDGER, BKX).status, "aborted", t("R-장벽: 자물쇠가 없는데도 재대조가 닫지 못했다"));
+}
+
+// ══ R-장벽-통합. **백업 도구가 진짜 자물쇠 위에서 돈다**(PWA-4 묶음 4-0c · 계획서 §10) ══
+// 통역사째 진짜 장부를 쓴다. 잡기 · 선등록 · 바깥 단계 앞뒤 주인 확인 · 실패해도 풀기 · 실패 기록과 풀기 한 묶음.
+{
+  const maintOf = (L) => L._db.prepare(
+    "SELECT mode, barrier_kind k, barrier_owner o, barrier_generation g FROM maintenance WHERE id = 1").get();
+  const failExport = (inner) => async (c, a) =>
+    a[1] === "d1" && a[2] === "export" ? { code: 1, out: "", err: "boom" } : inner(c, a);
+
+  // ㄱ. 선등록 — 잡기 묶음이 정해진 객체 이름과 자물쇠 세대를 적는다. 성공하면 풀고 점검을 연다.
+  {
+    const L = makeLedger(), put = new Map();
+    let seen = null;
+    const run = mkRun(L, put, { onExport: async () => {
+      if (seen) return;
+      seen = { row: L._db.prepare("SELECT * FROM backups").get(), m: maintOf(L) };
+    } });
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.ok, true, t(`통합-ㄱ: 자물쇠 위 백업이 실패했다 (${r.code})`));
+    assert.equal(seen.row.status, "pending", t("통합-ㄱ: export 전에 사본 행이 「대기」로 없다"));
+    assert.equal(seen.row.object_key, objectKeyFor(r.backupId), t("통합-ㄱ: ★ 객체 이름을 미리 적지 않았다"));
+    assert.equal(Number(seen.row.barrier_generation), Number(seen.m.g), t("통합-ㄱ: ★ 사본 행의 세대가 자물쇠 세대가 아니다"));
+    assert.equal(seen.m.o, r.backupId, t("통합-ㄱ: export 중 자물쇠 주인이 이 백업이 아니다"));
+    assert.equal(seen.m.k, "backup", t("통합-ㄱ: 사본 자물쇠가 아니다"));
+    const m = maintOf(L);
+    assert.ok(m.k === null && m.mode === "open", t(`통합-ㄱ: ★ 성공했는데 자물쇠가 남았다 (${JSON.stringify(m)})`));
+  }
+
+  // ㄴ. 올리기 전 실패 — 「중단」으로 닫고 반드시 푼다.
+  {
+    const L = makeLedger(), put = new Map();
+    const run = failExport(mkRun(L, put));
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.ok, false, t("통합-ㄴ: export 가 실패했는데 성공이라 한다"));
+    assert.equal(rowOf(L, r.backupId).status, "aborted", t("통합-ㄴ: 올린 적 없는 실패가 「중단」이 아니다"));
+    assert.equal(r.released, true, t("통합-ㄴ: ★ 실패했는데 자물쇠를 안 풀었다"));
+    assert.equal(maintOf(L).k, null, t("통합-ㄴ: ★ 실패 뒤 자물쇠가 남았다"));
+  }
+
+  // ㄷ. 올리기의 답을 잃었다 — 「실패」 기록과 풀기가 한 묶음이다.
+  {
+    const L = makeLedger(), put = new Map();
+    const inner = mkRun(L, put);
+    const run = async (c, a) => a[1] === "r2" && a[3] === "put" ? { code: 1, out: "", err: "timeout" } : inner(c, a);
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(rowOf(L, r.backupId).status, "failed", t("통합-ㄷ: 답을 잃은 올리기가 「실패(모름)」가 아니다"));
+    assert.equal(r.released, true, t("통합-ㄷ: 실패 기록 뒤 자물쇠를 안 풀었다"));
+  }
+
+  // ㄹ. 그 묶음이 안 되면 자물쇠가 남는다 — 실패 기록 없이 풀리지 않는다(넘겨받기가 푼다).
+  {
+    const L = makeLedger(), put = new Map();
+    const inner = mkRun(L, put);
+    let upFailed = false;
+    const run = async (c, a) => {
+      if (a[1] === "r2" && a[3] === "put") { upFailed = true; return { code: 1, out: "", err: "timeout" }; }
+      if (upFailed && a[1] === "d1" && String(a[a.indexOf("--command") + 1]).includes(";\n"))
+        return { code: 1, out: "", err: "network" };
+      return inner(c, a);
+    };
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.released, false, t("통합-ㄹ: 풀기 묶음이 실패했는데 풀었다고 한다"));
+    assert.equal(maintOf(L).o, r.backupId, t("통합-ㄹ: ★ 실패 기록 없이 자물쇠가 풀렸다"));
+    assert.equal(rowOf(L, r.backupId).status, "uploading", t("통합-ㄹ: ★ 묶음이 반만 됐다"));
+  }
+
+  // ㅁ. 바깥 단계 앞뒤 주인 확인 — export 도중 넘겨받기면 아무것도 쓰지 않고 멈추고 남의 자물쇠를 안 푼다.
+  {
+    const L = makeLedger(), put = new Map();
+    const run = mkRun(L, put, { onExport: async () => {
+      L._db.prepare("UPDATE maintenance SET barrier_owner = 'other', barrier_generation = barrier_generation + 1"
+        + " WHERE id = 1").run();
+      L._db.prepare("UPDATE backups SET status = 'discarded', discarded_at = 1").run();
+    } });
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "barrier_lost", t(`통합-ㅁ: 넘겨받긴 뒤의 답이 자물쇠 잃음이 아니다 (${r.code})`));
+    assert.equal(put.size, 0, t("통합-ㅁ: ★ 자물쇠를 잃고도 올렸다"));
+    assert.equal(maintOf(L).o, "other", t("통합-ㅁ: ★ 남의 자물쇠를 풀었다"));
+    assert.equal(rowOf(L, r.backupId).status, "discarded", t("통합-ㅁ: ★ 버린 행을 덮어썼다"));
+  }
+
+  // ㅅ. 백업 기록 쓰기의 「내가 주인일 때만」 — 올리는 중에 주인만 바뀌면(행은 그대로) 「올림」을 못 적는다.
+  {
+    const L = makeLedger(), put = new Map();
+    const inner = mkRun(L, put);
+    const run = async (c, a) => {
+      const out = await inner(c, a);
+      if (a[1] === "r2" && a[3] === "put")
+        L._db.prepare("UPDATE maintenance SET barrier_owner = 'other' WHERE id = 1").run();
+      return out;
+    };
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "barrier_lost", t(`통합-ㅅ: 주인이 바뀌었는데 답이 ${r.code} 다`));
+    assert.equal(rowOf(L, r.backupId).status, "uploading", t("통합-ㅅ: ★ 주인이 아닌데 「올림」을 적었다"));
+  }
+
+  // ㅇ. 예상 밖 예외(명령이 던진다)도 실패다 — 올리기 전이면 「중단」, 올리기 중이면 「실패」, 둘 다 푼다.
+  for (const [where, want] of [["export", "aborted"], ["put", "failed"]]) {
+    const L = makeLedger(), put = new Map();
+    const inner = mkRun(L, put);
+    const run = async (c, a) => {
+      if (where === "export" && a[1] === "d1" && a[2] === "export") throw new Error("spawn EAGAIN");
+      if (where === "put" && a[1] === "r2" && a[3] === "put") throw new Error("spawn EAGAIN");
+      return inner(c, a);
+    };
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "unexpected", t(`통합-ㅇ: ${where} 예외의 답이 ${r.code} 다`));
+    assert.equal(rowOf(L, r.backupId).status, want, t(`통합-ㅇ: ★ ${where} 예외 뒤 기록이 ${want} 가 아니다`));
+    assert.equal(maintOf(L).k, null, t(`통합-ㅇ: ★ ${where} 예외 뒤 자물쇠가 남았다`));
+  }
+
+  // ㅈ. 첫 내려받기 중에 넘겨받기면 둘째 내려받기를 시작하지 않는다 · 권리를 딴 뒤 넘겨받기면 올리지 않는다.
+  {
+    const L = makeLedger(), put = new Map();
+    let exports = 0;
+    const inner = mkRun(L, put);
+    const run = async (c, a) => {
+      if (a[1] === "d1" && a[2] === "export" && ++exports === 1)
+        L._db.prepare("UPDATE maintenance SET barrier_owner = 'other' WHERE id = 1").run();
+      return inner(c, a);
+    };
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "barrier_lost", t(`통합-ㅈ: 넘겨받긴 뒤 답이 ${r.code} 다`));
+    assert.equal(exports, 1, t("통합-ㅈ: ★ 자물쇠를 잃고도 둘째 내려받기를 시작했다"));
+  }
+  {
+    const L = makeLedger(), put = new Map();
+    const inner = mkRun(L, put);
+    const run = async (c, a) => {
+      const out = await inner(c, a);
+      if (a[1] === "d1" && /SET status = 'uploading'/.test(String(a[a.indexOf("--command") + 1])))
+        L._db.prepare("UPDATE maintenance SET barrier_owner = 'other' WHERE id = 1").run();
+      return out;
+    };
+    const r = await runBackup({ env: ENV, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "barrier_lost", t(`통합-ㅈ: 권리 뒤 넘겨받기의 답이 ${r.code} 다`));
+    assert.equal(put.size, 0, t("통합-ㅈ: ★ 자물쇠를 잃고도 올렸다"));
+  }
+
+  // ㅂ. 경보 시각 길이를 안 넣으면 시작하지 않는다(결정4-가) — 장부에 아무것도 안 쓴다.
+  for (const v of [undefined, "0", "-1", "abc", "1.5"]) {
+    const L = makeLedger(), put = new Map();
+    const run = mkRun(L, put);
+    const env = { ...ENV, BACKUP_BARRIER_TTL_MS: v };
+    const r = await runBackup({ env, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.code, "config", t(`통합-ㅂ: 길이 ${v} 로 시작했다`));
+    const m = maintOf(L);
+    assert.ok(m.k === null && m.mode === "open", t(`통합-ㅂ: ★ 길이 ${v} 인데 장부를 건드렸다`));
+  }
 }
 
 await rm(tmp, { recursive: true, force: true });

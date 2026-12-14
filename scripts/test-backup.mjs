@@ -10,8 +10,9 @@ import { mkdtemp, writeFile, readFile, rm, readdir, unlink } from "node:fs/promi
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fakeBarrier } from "./_d1.mjs";
 import {
-  runBackup, backupGate, readConfig, sqlValue, REQUIRED_TABLES, REQUIRED_INDEXES, NEXT,
+  runBackup as runBackupRaw, fillSql, makeCliEnv, backupGate, readConfig, sqlValue, REQUIRED_TABLES, REQUIRED_INDEXES, NEXT,
   BACKUP_TTL_DAYS, GATE_MAX_AGE, objectKeyFor, canTransition, reconcile,
   OVERDUE_GRACE, absentEvidence, verifyBackup, keyFingerprint, VERIFY_VERSION,
   makeInventory, decryptBundle, loadTemp, BUNDLE_SEP, MAX_VERIFY_BYTES,
@@ -31,6 +32,8 @@ const dump = (which, { drop = null } = {}) => [
 ].join("\n");
 
 // 가짜 inventory. 상태 전이를 **표대로** 강제한다 — 코드가 순서를 건너뛰면 여기서 걸린다.
+const runBackup = (o) => runBackupRaw({ barrier: o.inventory ? fakeBarrier(o.inventory) : undefined, ...o });
+
 function fakeInv(opts = {}) {
   const rows = new Map();
   for (const r of opts.list || []) rows.set(r.backup_id, { ...r });
@@ -172,7 +175,7 @@ await writeFile(keyFile, KEY);
 // **다른 키.** 「키를 갈아 끼운 뒤 옛 백업을 복원 가능이라 부르는」 경우를 재려면 필요하다.
 const otherKeyFile = path.join(tmp, "key2");
 await writeFile(otherKeyFile, Buffer.alloc(32, 9).toString("base64"));
-const ENV = { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
+const ENV = { BACKUP_BARRIER_TTL_MS: "3600000", BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
               BACKUP_R2_BUCKET: "shhh-backups", BACKUP_KEY_FILE: keyFile };
 
 // ══ B1. 설정이 없으면 아무것도 하지 않는다 — **지금 이 저장소의 상태** ══
@@ -252,7 +255,8 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
   assert.equal(r.ok, false, t(`B5: inventory ${failOn} 실패인데 성공이라 한다`));
   // ⚠️ 업로드 권리(`uploading`)를 못 딴 것은 **다른 사실**이다 — 「기록이 안 됐다」가 아니라
   //    「그 사이에 이 백업이 닫혔다」이고, 그때는 `abort`·`fail` 로 덮어쓰면 안 된다.
-  assert.equal(r.code, failOn === "uploading" ? "claim" : "inventory",
+  // 사본 행은 이제 **자물쇠를 잡는 묶음**이 적는다(계획서 §10) — 그게 안 되면 자물쇠 잡기의 답(`ledger_error`)이다.
+  assert.equal(r.code, failOn === "uploading" ? "claim" : failOn === "insert" ? "ledger_error" : "inventory",
     t(`B5: inventory ${failOn} 실패 코드가 안 맞다`));
   if (failOn === "uploading")
     assert.ok(!f.calls.some((c) => c.includes("r2 object put")),
@@ -325,6 +329,17 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
   const F = fakeRun({ putMap: put });
   const made = await runBackup({ env: ENV, now, run: F.run, inventory: inv, log: () => {} });
   assert.equal(made.ok, true, t("B9: 준비용 백업이 실패했다"));
+
+  // ── 0. **버린 사본은 확인 · 검증을 통과하지 않는다**(계획서 §10 · 넘겨받기가 그 세대를 버린다).
+  {
+    const keep = inv.rows.get(made.backupId).status;
+    inv.rows.get(made.backupId).status = "discarded";
+    const g = await backupGate({ env: ENV, now, run: F.run, inventory: inv, backupId: made.backupId });
+    assert.equal(g.ok, false, t("B9-0: ★ 버린 사본으로 공사 전 확인이 열렸다"));
+    const v = await verifyBackup({ env: ENV, run: F.run, inventory: inv, backupId: made.backupId });
+    assert.equal(v.ok, false, t("B9-0: ★ 버린 사본이 검증을 통과했다"));
+    inv.rows.get(made.backupId).status = keep;
+  }
 
   // ── a. **backup_id 없이는 시작조차 안 한다.**
   const noId = await backupGate({ env: ENV, now, run: F.run, inventory: inv });
@@ -512,8 +527,6 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
       t(`B23: ★ ${changes}행을 바꾼 setReady 가 성공으로 끝났다`));
     await assert.rejects(() => inv.setUploaded(id, h, h, "shhh/x.enc", 1, 2, h),
       t(`B23: ★ ${changes}행을 바꾼 setUploaded 가 성공으로 끝났다`));
-    await assert.rejects(() => inv.insertPending(id, 1, 7, "0".repeat(16)),
-      t(`B23: ★ ${changes}행을 바꾼 insertPending 이 성공으로 끝났다`));
     await assert.rejects(() => inv.setVerified(id, 1, VERIFY_VERSION),
       t(`B23: ★ ${changes}행을 바꾼 setVerified 가 성공으로 끝났다`));
   }
@@ -589,7 +602,10 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
     assert.ok(!f.calls.some((c) => c.includes("d1 export")),
       t(`B13: ${label} 인데 export 를 시작했다 — 정지 확인이 export 뒤에 있다`));
     assert.ok(!f.calls.some((c) => isR2(c)), t(`B13: ${label} 인데 R2 를 건드렸다`));
-    assert.equal(inv.calls.length, 0, t(`B13: ${label} 인데 inventory 에 행을 만들었다`));
+    // 자물쇠 아래에서는 사본 행을 **잡는 묶음이 먼저** 적는다(계획서 §10) — 그래서 행이 있되 `aborted`
+    // 여야 한다(올린 적 없음 · 표식 정리를 막지 않는다).
+    assert.ok([...inv.rows.values()].every((x) => x.status === "aborted"),
+      t(`B13: ${label} 인데 사본 행이 「중단」으로 닫히지 않았다`));
   }
   // 양성 대조 — 다섯이 전부 맞으면 진행한다.
   const f = fakeRun();
@@ -903,7 +919,49 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
     t("B21: 계속 멈춰 있는데도 막았다"));
 }
 
+// ══ B-자물쇠 경계. 잡혔는지 모르면 「안 풀렸다」고 말하고, 풀기가 던져도 두 번 풀지 않는다(계획서 §10 · 검토 2) ══
+{
+  const f = fakeRun();
+  const unsure = { acquire: async () => ({ ok: false, code: "ledger_error", held: "unknown" }),
+                   release: async () => { throw new Error("부르면 안 된다"); }, isMine: async () => false };
+  const r = await runBackupRaw({ env: ENV, run: f.run, inventory: fakeInv(), barrier: unsure });
+  assert.equal(r.released, false, t("B-자물쇠: ★ 잡혔는지 모르는데 「안 풀렸다」고 말하지 않는다 " + JSON.stringify(r)));
+
+  let releases = 0;
+  const inv = fakeInv();
+  const throwing = { ...fakeBarrier(inv), release: async () => { releases++; throw new Error("network"); } };
+  const f2 = fakeRun({ fail: { main_export: true } });
+  const r2 = await runBackupRaw({ env: ENV, run: f2.run, inventory: inv, barrier: throwing });
+  assert.equal(r2.released, false, t("B-자물쇠: 풀기가 던졌는데 풀렸다고 한다"));
+  assert.equal(releases, 1, t(`B-자물쇠: ★ 풀기를 ${releases}번 불렀다`));
+}
+
 await rm(tmp, { recursive: true, force: true });
+// ══ B-통역사. **명령줄로 장부 연결 흉내 내기의 값 끼우기**(계획서 §10 결정3-가) ══
+// 값은 문장에 글자로 들어간다 — 따옴표를 두 번 쓰지 않거나 이상한 값을 받으면 그대로 주입이다.
+{
+  assert.equal(fillSql("a = ? AND b = ?", [1, "x'y"]), "a = 1 AND b = 'x''y'", t("B-통역사: 기본 끼우기"));
+  assert.equal(fillSql("a = ?2 AND b = ?1", ["p", null]), "a = NULL AND b = 'p'", t("B-통역사: 번호 자리표"));
+  for (const [label, sql, args] of [
+    ["제어 문자", "a = ?", ["x\ny"]], ["정수 아닌 수", "a = ?", [1.5]], ["객체", "a = ?", [{}]],
+    ["값이 모자람", "a = ? AND b = ?", [1]], ["값이 남음", "a = ?", [1, 2]], ["불리언", "a = ?", [true]],
+  ]) assert.throws(() => fillSql(sql, args), t(`B-통역사: ★ ${label} 을 끼웠다`));
+  assert.equal(fillSql("a = '?' AND b = ?", [1]), "a = '?' AND b = 1", t("B-통역사: ★ 글자 안의 ? 를 자리표로 봤다"));
+  assert.equal(fillSql("a = 'x''?' AND b = ?", [2]), "a = 'x''?' AND b = 2", t("B-통역사: ★ 따옴표 두 번 뒤의 ? 를 자리표로 봤다"));
+  assert.throws(() => fillSql("a = ?2 AND b = ?", [1, 2]), t("B-통역사: ★ 번호 · 익명 자리표를 섞었는데 받았다"));
+  // 묶음은 명령 **한 번**이고 답 개수가 문장 수와 달라야 실패다.
+  const calls = [];
+  const env = makeCliEnv({ cfg: { ledgerDb: "L", mainDb: "M" }, run: async (c, a) => {
+    calls.push(a); return { code: 0, err: "", out: JSON.stringify([{ results: [], meta: { changes: 1 } }]) }; } });
+  await assert.rejects(() => env.LEDGER.batch([env.LEDGER.prepare("UPDATE a SET b = ?").bind(1),
+                                               env.LEDGER.prepare("UPDATE a SET b = ?").bind(2)]),
+    t("B-통역사: ★ 답이 하나뿐인데 묶음이 성공했다"));
+  assert.equal(calls.length, 1, t("B-통역사: ★ 묶음을 명령 여러 번으로 보냈다 — 한꺼번에가 아니다"));
+  assert.ok(calls[0].join(" ").includes("UPDATE a SET b = 1;\nUPDATE a SET b = 2"), t("B-통역사: 묶음 문장이 안 맞다"));
+  assert.ok(calls[0].includes("L"), t("B-통역사: 별관이 아닌 장부로 보냈다"));
+}
+
+
 console.log(`test-backup: ${n}개 통과 — 설정 부재 fail-closed · 반쪽 백업 금지 · 필수 표 검증 · `
   + `업로드 검증 뒤에만 ready · inventory 실패는 백업 실패 · dry-run 원격 쓰기 0 · `
   + `자동 복원·자동 migration 경로 0 · 게이트(없음/낡음/못 읽음) · SQL 값 고정 · 로그·임시파일`);

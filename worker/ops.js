@@ -158,7 +158,7 @@ const BARRIER_MINE_SQL =
 const barrierArgs = (b) => [b ? b.owner : null, b ? b.generation : null];
 const fail = (step, code) => ({ ok: false, step, code });
 
-export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now() } = {}) {
+export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now(), alsoInClaim = [] } = {}) {
   if (!BARRIER_KINDS.includes(kind) || typeof owner !== "string" || !owner
       || !Number.isFinite(ttlMs) || ttlMs <= 0) return fail("input", "config");
   // ⛔ **점검으로 먼저 돌리고, 자물쇠를 그 뒤에 적는다**(검토 1 · 차단). 거꾸로면 자물쇠 칸을 적은
@@ -174,13 +174,16 @@ export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now()
     return e && e.code === "contended" ? fail("transition", "barrier_lost") : fail("maintenance", "ledger_error");
   }
   // 자물쇠 문장 — 점검 중 · 자물쇠 없음 · 진행 중 전환 없음을 **한 문장**으로 확인하며 적는다.
+  // `alsoInClaim` — 잡기와 **같은 묶음**에 실을 문장(사본 이름 미리 적기 · 설계서 §9-2 ㄹ). 잡기 뒤에
+  // 오므로 방금 적힌 주인 · 세대를 그 자리에서 읽는다 — 부르는 쪽이 「내 자물쇠일 때만」 조건을 건다.
   let won;
   try {
-    won = await env.LEDGER.prepare(
+    const claim = env.LEDGER.prepare(
       `UPDATE maintenance SET barrier_kind = ?, barrier_owner = ?, barrier_expires_at = ?,
               barrier_generation = barrier_generation + 1
         WHERE id = 1 AND mode = 'maintenance' AND barrier_kind IS NULL AND pending_transition IS NULL`)
-      .bind(kind, owner, now + ttlMs).run();
+      .bind(kind, owner, now + ttlMs);
+    won = alsoInClaim.length ? (await env.LEDGER.batch([claim, ...alsoInClaim]))[0] : await claim.run();
   } catch { return fail("acquire", "ledger_error"); }
   if (!(won.meta && won.meta.changes === 1)) {
     let row = null;
@@ -192,7 +195,7 @@ export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now()
     const row = await barrierRow(env);
     if (!row || row.barrier_owner !== owner) return fail("acquire", "barrier_lost");
     generation = Number(row.barrier_generation);
-  } catch { return fail("acquire", "ledger_error"); }
+  } catch { return { ...fail("acquire", "ledger_error"), held: "unknown" }; }   // 잡았는데 세대를 못 읽었다
   // 비움을 확인한다 — 주인만 통과한다. 안 비었으면 주인이 `markDrained(env, now, { barrier })` 를
   // 다시 부른다(진행 중 요청이 끝나기를 기다린다).
   let d;
@@ -203,19 +206,31 @@ export async function acquireBarrier(env, { kind, owner, ttlMs, now = Date.now()
 
 // 「내가 주인이고 세대가 그대로」일 때만 칸 셋을 비우고, **그 뒤에** 열림으로 돌린다.
 // 비운 뒤 죽으면 점검 상태로 남는다 — 닫힌 쪽으로 실패한다(사람이 연다).
-export async function releaseBarrier(env, { owner, generation, now = Date.now() } = {}) {
+// `alsoInRelease` — 풀기와 **같은 묶음**에 실을 문장(실패 기록 · 규칙 [R-BK-1]). 풀기 **앞**에 온다 — 풀고
+// 나면 주인 칸이 비어 「내가 아직 주인인가」를 확인할 수 없다. 묶음이 안 되면 자물쇠가 남는다(넘겨받기가 푼다).
+export async function releaseBarrier(env, { owner, generation, now = Date.now(), alsoInRelease = [] } = {}) {
   let r;
   try {
-    r = await env.LEDGER.prepare(
+    const clear = env.LEDGER.prepare(
       `UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL, barrier_expires_at = NULL
         WHERE id = 1 AND barrier_owner = ? AND barrier_generation = ?`)
-      .bind(owner ?? null, generation ?? null).run();
+      .bind(owner ?? null, generation ?? null);
+    r = alsoInRelease.length ? (await env.LEDGER.batch([...alsoInRelease, clear])).at(-1) : await clear.run();
   } catch { return fail("release", "ledger_error"); }
   // 늦게 돌아온 옛 주인의 풀기는 0행이다 — 지금 주인과 세대를 사람이 확인한다.
   if (!(r.meta && r.meta.changes === 1)) return fail("release", "takeover_lost");
   try { await setMode(env, "open", { now }); }
   catch { return fail("reopen", "ledger_error"); }
   return { ok: true };
+}
+
+// 바깥 단계(내려받기 · 올리기) 앞뒤의 「아직 내가 주인인가」(규칙 [R-BK-4]). 못 읽으면 거짓이다.
+export async function barrierIsMine(env, { owner, generation } = {}) {
+  try {
+    const row = await barrierRow(env);
+    return !!row && !!row.barrier_kind && row.barrier_owner === owner
+      && Number(row.barrier_generation) === Number(generation);
+  } catch { return false; }
 }
 
 // 넘겨받기 — **한 묶음**: 세대 올리기 · 주인 바꾸기 · 죽은 세대의 사본을 버림으로.
