@@ -6,12 +6,12 @@
 //
 // ⛔ **두 값이 기록되기 전에는 시작하지 않는다**(설계서 §9-2 ㄱ · §13 뒤 단계 표): 공사 자물쇠 만료와
 //    원격 장부의 「세대가 틀린 묶음은 통째로 되돌려진다」 증명. 둘 다 아래 상수이고 지금 비어 있다.
-// ⛔ **사람의 넘겨받기는 아직 없다**(4-0d-나) — 시작 조건을 전부 자물쇠 잡기 **전에** 보므로, 조건이
-//    안 되면 실제 장부에 공사 자물쇠가 생기지 않는다. 남은 공사 자물쇠는 만료 경보만 울린다(4-0b).
+// 시작 조건은 전부 자물쇠 잡기 **전에** 본다 — 조건이 안 되면 실제 장부에 공사 자물쇠가 생기지 않는다.
+// 남은 공사 자물쇠는 만료 경보만 울리고 **사람이 넘겨받는다**(`runTakeover` · 계획서 §12 · 4-0e).
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { acquireBarrier, releaseBarrier, barrierIsMine, markDrained } from "../worker/ops.js";
+import { acquireBarrier, releaseBarrier, barrierIsMine, markDrained, takeoverBarrier } from "../worker/ops.js";
 import { readConfig, makeCliEnv, realRunner, verifyBackup, nodeOk, MIN_NODE } from "./backup.mjs";
 
 export const REBUILD_NAME = "0010_signup_marks_rebuild";
@@ -232,13 +232,80 @@ export async function runRebuild({
   }
 }
 
+// ── 사람의 넘겨받기(계획서 §12 · 결정7-가 · 결정8-가 · 규칙 [R-MIG-1] · 경계 B-36 · 검사 132) ──────────────
+// ① 별관 주인 바꾸기(세대 +1) → ② 본관 공사 세대를 그 세대로(낮을 때만) → ③ 풀기. ②가 있어야 옛 주인이
+// 늦게 보낸 묶음이 첫 문장에서 통째로 되돌려진다. 끊기면 **같은 이름표로 이어 간다** — 명패가 이미 그
+// 이름이면 ①을 건너뛰어 세대가 한 번만 오른다. ②는 낮을 때만 · ③은 주인 · 세대 조건이라 다시 보내도
+// 0행이고, 같은 이름표로 둘이 동시에 이어 가도 하나만 푼다.
+// 만료 값은 공사 자물쇠의 것을 그대로 쓴다(결정8-가) — 비어 있으면 거절한다. 그 값이 비어 있는 동안에는
+// 공사 도구도 시작하지 않으므로 넘겨받을 공사 자물쇠가 생기지 않는다. ⛔ 그래서 그 값은 이 절차가 들어간
+// 뒤에만 채운다.
+export async function runTakeover({
+  env = process.env, now = Date.now(), run = realRunner, cliEnv, owner, resume = false, confirm = false,
+  limits = { ttlMs: REBUILD_BARRIER_TTL_MS }, log = () => {},
+} = {}) {
+  if (!(Number.isSafeInteger(limits.ttlMs) && limits.ttlMs > 0)) return fail("barrier_ttl", "config");
+  if (confirm !== true) return fail("operator", "config");
+  if (typeof owner !== "string" || !/^[0-9a-f]{32}$/.test(owner)) return fail("owner", "config");
+  let e = cliEnv;
+  if (!e) {
+    const { cfg, miss } = readConfig(env);
+    if (miss.length) return fail("config", "config", { missing: miss });
+    e = makeCliEnv({ cfg, run });
+  }
+  let row;
+  try {
+    row = await e.LEDGER.prepare(
+      "SELECT barrier_kind, barrier_owner, barrier_generation FROM maintenance WHERE id = 1").first();
+  } catch { return fail("read", "ledger_error"); }
+  if (!row || !row.barrier_kind) return fail("none", "no_barrier");
+  if (row.barrier_kind !== "migration") return fail("kind", "not_migration");
+  let g;
+  if (row.barrier_owner === owner) {
+    // 이어 가기 — ①은 이미 됐다. 처음 하는 넘겨받기가 자기 이름표를 이미 명패에서 보는 일은 없다(무작위).
+    if (!resume) return fail("owner", "owner_in_use");
+    g = Number(row.barrier_generation);
+  } else {
+    if (resume) return fail("resume", "not_owner");   // 이름표가 명패에 없다 — 남이 넘겨받았거나 ①이 안 됐다
+    const t = await takeoverBarrier(e, { owner, ttlMs: limits.ttlMs, now, confirmedByOperator: true });
+    if (!t.ok) return t;
+    g = t.generation;
+  }
+  const mine = { owner, generation: g };
+  if (!await barrierIsMine(e, mine)) return fail("align", "barrier_lost", { generation: g });
+  // ② 낮을 때만. 답을 잃으면 같은 올리기를 한 번 더 보낸다.
+  const raise = () => e.DB.prepare("UPDATE migration_fence SET generation = ? WHERE id = 1 AND generation < ?")
+    .bind(g, g).run();
+  try { await raise(); } catch { try { await raise(); } catch { return fail("align", "ledger_error", { generation: g }); } }
+  let f;
+  try { f = await e.DB.prepare("SELECT generation FROM migration_fence WHERE id = 1").first(); }
+  catch { return fail("align", "ledger_error", { generation: g }); }
+  // 같아야 한다 — 크면 그 뒤에 누가 또 넘겨받은 것이다(그 사람이 마무리한다).
+  if (!f || Number(f.generation) !== g) return fail("align", "fence_ahead", { generation: g });
+  // ③
+  const r = await releaseBarrier(e, { owner, generation: g, now });
+  if (!r.ok) { log(`자물쇠를 못 풀었다: ${r.code}`); return { ...r, generation: g }; }
+  return { ok: true, step: "released", code: null, generation: g };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   if (!nodeOk()) { console.error(`[rebuild] Node ${MIN_NODE} 이상이 필요합니다.`); process.exit(3); }
+  const log = (m) => console.log("[rebuild]", m);
+  if (process.argv[2] === "takeover") {
+    // 이름표를 **먼저** 보여 준다 — 끊기면 이 이름표로 `--resume` 한다(결정7-가).
+    const at = process.argv.indexOf("--resume");
+    const resume = at > 0;
+    const owner = resume ? process.argv[at + 1] : randomBytes(16).toString("hex");
+    console.log(JSON.stringify({ owner }));
+    const r = await runTakeover({ owner, resume, confirm: process.argv.includes("--confirm"), log });
+    console.log(JSON.stringify(r));
+    process.exit(r.ok ? 0 : 1);
+  }
   const at = process.argv.indexOf("--backup");
   const r = await runRebuild({
     backupId: at > 0 ? process.argv[at + 1] : null,
     approved: process.argv.includes("--approved"),
-    log: (m) => console.log("[rebuild]", m),
+    log,
   });
   console.log(JSON.stringify(r));
   process.exit(r.ok ? 0 : 1);

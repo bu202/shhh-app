@@ -32,7 +32,9 @@ import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/l
 import { makeLedger } from "./_d1.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { makeCliEnv } from "./backup.mjs";
-import { runRebuild, rebuildSql, REBUILD_NAME, REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN,
+import { acquireBarrier, releaseBarrier } from "../worker/ops.js";
+import { acquireLease, LEASE_MODES_REQUEST } from "../worker/ledger.js";
+import { runRebuild, runTakeover, rebuildState, rebuildSql, REBUILD_NAME, REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN,
          MAIN_BEFORE, LEDGER_BEFORE } from "./rebuild.mjs";
 // 이 파일의 백업은 **진짜 자물쇠**를 통역사째 돈다(계획서 §10) — 잡기 · 선등록 · 주인 조건 · 풀기가 전부 진짜
 // 장부의 진짜 SQL 이다. 정지 확인 질의 하나만 가짜 점검 상태(세대 7 · 비움)를 답한다.
@@ -745,12 +747,12 @@ const statuses = (LEDGER) =>
     return db;
   };
   const mkSide = ({ bg = 1, maintGen = 1, status = "ready" } = {}) => {
-    const L = makeLedger()._db;
+    const LW = makeLedger(), L = LW._db;
     L.prepare("UPDATE maintenance SET barrier_generation = ? WHERE id = 1").run(maintGen);
     L.prepare(`INSERT INTO backups (backup_id, snapshot_at, created_at, status, main_db_hash, ledger_db_hash,
                  object_key, object_bytes, object_hash, maintenance_epoch, key_fingerprint, barrier_generation)
                VALUES (?, 1, 1, ?, 'm', 'l', 'k', 1, 'o', 0, 'f', ?)`).run(BID, status, bg);
-    return { M: mkMain(), L };
+    return { M: mkMain(), L, LW };
   };
   // hook(db, sql) — 명령 하나를 가로챈다. 답을 돌려주면 그것을 쓰고, 글자를 돌려주면 그 글자로 돌린다.
   const cliRun = ({ M, L }, hook = () => undefined) => async (cmd, args) => {
@@ -974,6 +976,189 @@ const statuses = (LEDGER) =>
     const r = await go(side);
     assert.deepEqual([r.code, r.released], ["not_drained", true], t("공사-ㅈ: " + JSON.stringify(r)));
     assert.equal(cols(side.M).includes("kind"), false, t("공사-ㅈ: 안 비었는데 공사했다"));
+  }
+
+  // ── 넘겨받기(계획서 §12 · 4-0e · 검사 132) — 옛 주인이 공사 자물쇠를 잡고 본관 공사 세대를 맞춘 뒤 죽었다.
+  const OLD = "a".repeat(32), HUMAN = "c".repeat(32), HUMAN2 = "d".repeat(32);
+  const LATER = 10_000_000;   // 옛 자물쇠 만료(600e3) 뒤
+  const CFG = { mainDb: "shhh-db", ledgerDb: "shhh-ledger" };
+  const stuck = async (side, { aligned = true } = {}) => {
+    const e = makeCliEnv({ cfg: CFG, run: cliRun(side) });
+    const a = await acquireBarrier(e, { kind: "migration", owner: OLD, ttlMs: LIM.ttlMs, now: 0 });
+    assert.equal(a.ok, true, t("넘겨받기 준비: 옛 주인이 못 잡았다 " + JSON.stringify(a)));
+    if (aligned) side.M.prepare("UPDATE migration_fence SET generation = ? WHERE id = 1").run(a.generation);
+    return { e, g: a.generation };
+  };
+  const take = (side, o = {}) => runTakeover({ env: ENV, now: LATER, run: cliRun(side, o.hook), owner: HUMAN,
+    confirm: true, limits: LIM, ...o });
+  const plate = (L) => ({ ...L.prepare("SELECT mode, barrier_kind, barrier_owner, barrier_generation FROM maintenance").get() });
+  const guestOk = async (side) => !!(await acquireLease({ LEDGER: side.LW }, LEASE_MODES_REQUEST, LATER));
+  const oldBatch = (e, g) => e.DB.batch(rebuildSql({ generation: g, now: 1 }).map((x) => e.DB.prepare(x.sql).bind(...x.args)));
+
+  // 넘겨-ㄱ. 막는 자리 — 아무것도 바꾸지 않는다.
+  for (const [label, o, prep, code, step] of [
+    ["만료 값 없음(결정8-가)", { limits: { ttlMs: REBUILD_BARRIER_TTL_MS } }, "stuck", "config", "barrier_ttl"],
+    ["사람 확인 없음", { confirm: false }, "stuck", "config", "operator"],
+    ["이름표 모양이 아님", { owner: "x" }, "stuck", "config", "owner"],
+    ["자물쇠 없음", {}, null, "no_barrier"],
+    ["사본 자물쇠", {}, "backup", "not_migration"],
+    ["만료 전", { now: 1 }, "stuck", "not_expired"],
+    ["이어 가기인데 명패에 없는 이름표", { resume: true }, "stuck", "not_owner"],
+  ]) {
+    const side = mkSide();
+    if (prep === "stuck") await stuck(side);
+    if (prep === "backup") await acquireBarrier(makeCliEnv({ cfg: CFG, run: cliRun(side) }),
+      { kind: "backup", owner: OLD, ttlMs: LIM.ttlMs, now: 0 });
+    const before = [plate(side.L), fence(side.M)];
+    const r = await take(side, o);
+    assert.equal(r.code, code, t(`넘겨-ㄱ(${label}): ` + JSON.stringify(r)));
+    if (step) assert.equal(r.step, step, t(`넘겨-ㄱ(${label}): 막은 자리가 다르다 ` + JSON.stringify(r)));
+    assert.deepEqual([plate(side.L), fence(side.M)], before, t(`넘겨-ㄱ(${label}): 무언가 바뀌었다`));
+  }
+
+  // 넘겨-ㄴ. 정상 — 세대 한 번 오름 · 본관 공사 세대 = 그 세대 · 풀림 · 손님 쓰기 하나 · 고른 사진은 그대로.
+  {
+    const side = mkSide();
+    const { e, g } = await stuck(side);
+    assert.equal(await guestOk(side), false, t("넘겨-ㄴ: 자물쇠 아래로 손님 임차증이 나갔다"));
+    const r = await take(side);
+    assert.deepEqual([r.ok, r.generation], [true, g + 1], t("넘겨-ㄴ: " + JSON.stringify(r)));
+    assert.deepEqual(plate(side.L), { mode: "open", barrier_kind: null, barrier_owner: null, barrier_generation: g + 1 },
+      t("넘겨-ㄴ: 명패 " + JSON.stringify(plate(side.L))));
+    assert.equal(fence(side.M), g + 1, t("넘겨-ㄴ: 본관 공사 세대를 올리지 않았다"));
+    assert.equal(side.L.prepare("SELECT status FROM backups WHERE backup_id = ?").get(BID).status, "ready",
+      t("넘겨-ㄴ: 공사 넘겨받기가 공사 전 사진을 버렸다"));
+    assert.equal(await guestOk(side), true, t("넘겨-ㄴ: 푼 뒤 손님 쓰기가 안 된다"));
+
+    // 넘겨-ㄷ. 그 뒤 옛 주인이 늦게 깨어난다 — 묶음은 첫 문장에서 통째로 되돌려지고, 맞추기는 낮추지 못하며,
+    // 풀기는 0행이다.
+    await assert.rejects(oldBatch(e, g), t("넘겨-ㄷ: 옛 주인의 늦은 묶음이 지났다"));
+    assert.deepEqual([cols(side.M).includes("kind"),
+      side.M.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('consumed_signup_states_new', 'rebuild_history')").get().n],
+      [false, 0], t("넘겨-ㄷ: 옛 묶음의 조각이 남았다"));
+    await e.DB.prepare("UPDATE migration_fence SET generation = ? WHERE id = 1 AND generation < ?").bind(g, g).run();
+    assert.equal(fence(side.M), g + 1, t("넘겨-ㄷ: 옛 주인의 늦은 맞추기가 세대를 낮췄다"));
+    assert.equal((await releaseBarrier(e, { owner: OLD, generation: g, now: LATER })).code, "takeover_lost",
+      t("넘겨-ㄷ: 옛 주인의 풀기가 0행이 아니다"));
+
+    // 넘겨-ㅈ. 그 뒤 새 회차는 새로 잡고 자기 세대로 맞춘 뒤 첫 문장을 지난다.
+    side.L.exec("DELETE FROM write_leases");   // 위에서 잰 손님 임차증이 끝났다
+    const again = await go(side, { now: LATER });
+    assert.deepEqual([again.ok, again.rebuilt, again.generation], [true, true, g + 2], t("넘겨-ㅈ: " + JSON.stringify(again)));
+  }
+
+  // 넘겨-ㄹ. 사람이 올리기 **전에** 옛 주인의 묶음이 끝나면 그 결과는 자물쇠가 걸린 채 남는다(손님 쓰기 0) —
+  // 넘겨받기가 마저 풀고, 공사 도구는 그 뒤 「했다」로 읽는다.
+  {
+    const side = mkSide();
+    const { e, g } = await stuck(side);
+    await oldBatch(e, g);
+    assert.deepEqual([cols(side.M).includes("kind"), await guestOk(side)], [true, false],
+      t("넘겨-ㄹ: 옛 묶음 결과가 자물쇠 밖으로 나갔다"));
+    const r = await take(side);
+    assert.equal(r.ok, true, t("넘겨-ㄹ: " + JSON.stringify(r)));
+    assert.equal((await rebuildState(e)).state, "done", t("넘겨-ㄹ: 공사 도구가 했다로 안 읽는다"));
+  }
+
+  // 넘겨-ㅁ. ① 뒤에 끊긴다(올리기 둘 다 실패) — 자물쇠가 남아 손님 쓰기 0 · 본관 공사 세대는 옛 값. 같은
+  // 이름표로 이어 가면 세대는 한 번만 오르고 한 번만 풀린다.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    const r1 = await take(side, { hook: (n, sql) => /^UPDATE migration_fence/.test(sql) ? { code: 1, out: "", err: "net" } : undefined });
+    assert.deepEqual([r1.ok, r1.code, plate(side.L).barrier_owner, plate(side.L).barrier_generation, fence(side.M)],
+      [false, "ledger_error", HUMAN, g + 1, g], t("넘겨-ㅁ: 끊긴 자리 " + JSON.stringify(r1)));
+    assert.equal(await guestOk(side), false, t("넘겨-ㅁ: 끊겼는데 손님 쓰기가 됐다"));
+    assert.equal((await take(side)).code, "owner_in_use", t("넘겨-ㅁ: 이어 가기 표시 없이 같은 이름표로 넘어갔다"));
+    const r2 = await take(side, { resume: true });
+    assert.deepEqual([r2.ok, plate(side.L).barrier_generation, fence(side.M), plate(side.L).barrier_kind],
+      [true, g + 1, g + 1, null], t("넘겨-ㅁ: 이어 가기 " + JSON.stringify(r2)));
+  }
+
+  // 넘겨-ㅂ. ② 뒤에 끊긴다(풀기 실패) — 자물쇠가 남고 본관 공사 세대는 이미 새 값. 이어 가면 한 번만 풀리고,
+  // 한 번 더 이어 가면 풀 것이 없다.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    const r1 = await take(side, { hook: (n, sql) => /SET barrier_kind = NULL/.test(sql) ? { code: 1, out: "", err: "net" } : undefined });
+    assert.deepEqual([r1.ok, plate(side.L).barrier_kind, fence(side.M)], [false, "migration", g + 1],
+      t("넘겨-ㅂ: 끊긴 자리 " + JSON.stringify(r1)));
+    assert.equal(await guestOk(side), false, t("넘겨-ㅂ: 끊겼는데 손님 쓰기가 됐다"));
+    const r2 = await take(side, { resume: true });
+    assert.deepEqual([r2.ok, plate(side.L).barrier_generation], [true, g + 1], t("넘겨-ㅂ: 이어 가기 " + JSON.stringify(r2)));
+    assert.equal((await take(side, { resume: true })).code, "no_barrier", t("넘겨-ㅂ: 두 번 풀었다"));
+  }
+
+  // 넘겨-ㅅ. 두 사람이 동시에 넘겨받는다 — 주인은 하나 · 세대는 한 번만.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    const rs = await Promise.all([take(side), take(side, { owner: HUMAN2 })]);
+    assert.equal(rs.filter((r) => r.ok).length, 1, t("넘겨-ㅅ: 둘 다 이겼거나 둘 다 졌다 " + JSON.stringify(rs)));
+    assert.deepEqual(rs.filter((r) => !r.ok).map((r) => r.code), ["takeover_lost"], t("넘겨-ㅅ: 진 쪽이 문장 조건에서 지지 않았다"));
+    assert.deepEqual([plate(side.L).barrier_generation, plate(side.L).barrier_kind, fence(side.M)], [g + 1, null, g + 1],
+      t("넘겨-ㅅ: 세대가 두 번 올랐거나 안 풀렸다"));
+  }
+
+  // 넘겨-ㅇ. ① 뒤에 끊긴 넘겨받기를 같은 이름표로 둘이 동시에 이어 간다 — 하나만 푼다.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    await take(side, { hook: (n, sql) => /^UPDATE migration_fence/.test(sql) ? { code: 1, out: "", err: "net" } : undefined });
+    const rs = await Promise.all([take(side, { resume: true }), take(side, { resume: true })]);
+    assert.equal(rs.filter((r) => r.ok).length, 1, t("넘겨-ㅇ: 같은 이름표 둘이 둘 다 풀었거나 둘 다 못 풀었다 " + JSON.stringify(rs)));
+    assert.deepEqual(rs.filter((r) => !r.ok).map((r) => r.code), ["takeover_lost"], t("넘겨-ㅇ: 진 쪽이 문장 조건에서 지지 않았다"));
+    assert.deepEqual([plate(side.L).barrier_generation, plate(side.L).barrier_kind], [g + 1, null], t("넘겨-ㅇ: 명패"));
+  }
+
+  // 넘겨-ㅊ · ㅌ. ① 직후 남이 또 넘겨받았거나(ㅊ) 본관 공사 세대가 이미 더 크면(ㅌ) 올리지도 풀지도 않는다.
+  for (const [label, after, code] of [
+    ["ㅊ", (side) => side.L.prepare("UPDATE maintenance SET barrier_owner = 'thief', barrier_generation = barrier_generation + 1").run(), "barrier_lost"],
+    ["ㅌ", (side) => side.M.prepare("UPDATE migration_fence SET generation = 99").run(), "fence_ahead"],
+  ]) {
+    const side = mkSide();
+    await stuck(side);
+    const real = cliRun(side);
+    const before = fence(side.M);
+    const r = await take(side, { run: async (c, a) => {
+      const out = await real(c, a);
+      if (/barrier_generation = barrier_generation \+ 1/.test(a[a.indexOf("--command") + 1])) after(side);
+      return out; } });
+    assert.equal(r.code, code, t(`넘겨-${label}: ` + JSON.stringify(r)));
+    assert.equal(plate(side.L).barrier_kind, "migration", t(`넘겨-${label}: 풀었다`));
+    if (label === "ㅊ") assert.equal(fence(side.M), before, t("넘겨-ㅊ: 잃은 자물쇠로 본관에 썼다"));
+    else assert.equal(fence(side.M), 99, t("넘겨-ㅌ: 본관 공사 세대를 낮췄다"));
+  }
+
+  // 넘겨-ㅍ. ① 이 장부에는 적혔는데 답을 잃었다 — 도구는 실패로 끝나고 명패는 이미 내 이름표다. 출력 첫 줄의
+  // 이름표로 이어 가면 ①을 건너뛰어 세대가 한 번만 오른다.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    const real = cliRun(side);
+    const r1 = await take(side, { run: async (c, a) => {
+      const out = await real(c, a);
+      return /barrier_generation = barrier_generation \+ 1/.test(a[a.indexOf("--command") + 1])
+        ? { code: 1, out: "", err: "net" } : out; } });
+    assert.deepEqual([r1.ok, plate(side.L).barrier_owner, plate(side.L).barrier_generation], [false, HUMAN, g + 1],
+      t("넘겨-ㅍ: 끊긴 자리 " + JSON.stringify(r1)));
+    const r2 = await take(side, { resume: true });
+    assert.deepEqual([r2.ok, plate(side.L).barrier_generation, fence(side.M), plate(side.L).barrier_kind],
+      [true, g + 1, g + 1, null], t("넘겨-ㅍ: 이어 가기 " + JSON.stringify(r2)));
+  }
+
+  // 넘겨-ㅋ. 올리기의 답을 잃었다(장부에는 적혔다) — 같은 올리기를 한 번 더 보내고 마친다.
+  {
+    const side = mkSide();
+    const { g } = await stuck(side);
+    const real = cliRun(side);
+    let sent = 0;
+    const r = await take(side, { run: async (c, a) => {
+      if (/^UPDATE migration_fence/.test(a[a.indexOf("--command") + 1]) && sent++ === 0) {
+        await real(c, a); return { code: 1, out: "", err: "net" }; }
+      return real(c, a); } });
+    assert.deepEqual([sent, r.ok, fence(side.M), plate(side.L).barrier_kind], [2, true, g + 1, null],
+      t("넘겨-ㅋ: " + JSON.stringify(r)));
   }
 }
 
