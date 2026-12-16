@@ -25,6 +25,12 @@ import { makeD1, makeLedger, asRequest } from "./_d1.mjs";
 import fs from "node:fs";
 import { extractErrorSites, siteKey } from "./_error-sites.mjs";
 
+// PINNED_CLOCK — 시계를 세운다(test-verifier G15). 이 스위트는 한도를 재지 않지만, 아래 C10 의 기준값
+//    열쇠(`상태|문장|칸`)에 상태 숫자가 글자로 들어 있고 진짜 worker 를 부른다 — 그런 스위트는 창이 갈려도
+//    결과가 같도록 시계를 세운다는 규칙을 그대로 따른다(면제는 worker 를 직접 부르지 않는 스위트 몫이다).
+const PINNED_NOW = Date.UTC(2026, 11, 16, 3, 0, 0);
+Date.now = () => PINNED_NOW;
+
 const ORIGIN = "https://app.test";
 const KEY32 = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 11)).toString("base64url");
 let n = 0;
@@ -365,6 +371,14 @@ const ledgerWrites = (env) =>
   //    자리를 지나는지는 아래 g 가 실제 요청으로 잰다.
   want.set('404|"그 요청은 처리할 수 없어요"|error', 1);
   want.set('403|"처리정지 중인 계정이에요"|code,error,suspended', 1);
+  // 가입 6 본인확인 창구(2026-12-16 · PWA-4 조각 ② · 설계서 §6-3 ㄴ · §12-2 ㄴ)가 새로 낸 답 자리 여덟.
+  //    옛 답의 문장 · 숫자 · 칸은 그대로다 — 늘어난 자리만 적는다.
+  const add = (k) => want.set(k, (want.get(k) || 0) + 1);
+  for (const k of ['403|"허용되지 않은 요청이에요"|error', '503|"회원가입이 아직 준비되지 않았어요"|error',
+    '503|"본인확인이 아직 준비되지 않았어요"|error', '409|"이미 처리된 가입 요청이에요. 다시 시작해 주세요"|error',
+    '429|"본인확인을 너무 자주 시도하셨어요. 잠시 뒤에 다시 시도해 주세요"|error',
+    '400|"본인확인이 끝나지 않았어요. 다시 시도해 주세요"|error', '409|"이미 가입돼 있어요. 로그인해 주세요"|error',
+    '403|"만 14세 미만은 가입하실 수 없어요"|error']) add(k);
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

@@ -9,7 +9,9 @@
 //    자리는 관문 6 조각, ⓑ 는 관문 8 조각이다 — 둘을 한 동작으로 묶지 않는다.
 // ⛔ **쪽지 크기 상한이 비어 있다**(`NOTE_MAX`) — 제공자 넷의 실제 열쇠 길이를 재야 정해진다
 //    (설계서 §13 뒤 단계 표). 비어 있으면 쪽지를 만들지도 열지도 않는다. 시험은 값을 넣어 잰다.
-import { TOMBSTONE_KEY_VERSION } from "./index.js";
+// ⚠️ 이 파일은 `index.js` 를 불러오지 않는다 — `index.js` 가 이 파일을 불러오므로(가입 6 창구) 거꾸로
+//    부르면 순환이 되고, 아래 판 상수가 초기화 전에 읽혀 터진다. 그래서 표식 열쇠 판의 원본이 여기 있다.
+export const TOMBSTONE_KEY_VERSION = 1;
 
 const ENC = new TextEncoder();
 const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -162,3 +164,70 @@ export function claimAccountStmt(env, { hash, nonce, noteExp, now = Date.now() }
 // 같은 묶음의 뒤 문장에 넣는 조건. 바인딩 둘(hash, nonce)을 그 자리에 함께 넘긴다.
 export const ACCOUNT_CLAIM_GUARD =
   "EXISTS (SELECT 1 FROM consumed_signup_states WHERE state_hash = ? AND account_claim_nonce = ?)";
+
+// ── 가입 6(본인확인 창구 · `POST /api/signup/idv`)이 쓰는 값 — 계획서 §13 조각 ② ─────────────
+// 비유: 창구를 지었지만 **자물쇠 숫자가 비어 있다.** 몇 번까지 받을지(`PWA3-45a`) · 어느 회사에
+// 묻는지 · 쪽지 상한은 실계약(`APP-5`)과 실측 뒤에 채운다. 하나라도 비어 있으면 창구는
+// `idv_disabled` 로만 답하고 회사를 한 번도 안 부른다(규칙 [R-IDV-1] · 검사 135 · 135a).
+// ⛔ 잠정 숫자를 넣어 여는 길은 닫혀 있다(`PWA3-48` 가).
+// ponytail: 이 객체에 값을 넣는 것은 시험뿐이다 — 배포물 안에서 이 칸에 대입하는 코드는 0 이고
+//   test-signup 이 소스로 그것을 잰다. 숫자가 정해지면 여기 상수로 적는다.
+export const GATE6 = Object.seal({
+  idvShort: null,       // { windowMs, max } — 짧은 창(`PWA3-45` 가 · 접속 위치 기준)
+  idvDaily: null,       // { max } — 하루 총량(24시간 고정 창)
+  idvVerifyUrl: null,   // 본인확인 회사의 결과 확인 주소(결정17-가: 한 번 주고받기)
+  noteMax: NOTE_MAX,    // 쪽지 크기 상한(머리말 · 실측 전)
+});
+const posInt = (v) => Number.isSafeInteger(v) && v > 0;
+export const gate6Open = () => !!(GATE6.idvShort && posInt(GATE6.idvShort.windowMs) && posInt(GATE6.idvShort.max)
+  && GATE6.idvDaily && posInt(GATE6.idvDaily.max) && typeof GATE6.idvVerifyUrl === "string" && GATE6.idvVerifyUrl);
+export const IDV_DAY_MS = 86_400_000;
+
+// 구분값 요약의 판(§5-3 ㄱ `idv_key_version`). 쪽지의 `dv` 와 회원 행에 같이 간다.
+// ⛔ 판 교체 절차([R-KEY-3])는 아직 없다 — 그 전까지 이 값을 바꾸지 않는다.
+export const IDV_KEY_VERSION = "v1";
+
+// 본인확인 구분값의 열쇠 있는 요약(§5-3 ㅁ 「본인확인 구분값을 요약하는 열쇠」). 원문은 어디에도 안 남는다.
+// ⛔ 다른 용도의 열쇠를 겸하지 않는다([R-DB-4]) — 그래서 `IDV_SUBJECT_KEY` 하나만 읽는다.
+export async function idvSubjectHash(env, di) {
+  if (typeof env.IDV_SUBJECT_KEY !== "string" || !env.IDV_SUBJECT_KEY) throw new Error("IDV_SUBJECT_KEY not configured");
+  if (typeof di !== "string" || !di) throw new Error("idv subject missing");
+  const k = await crypto.subtle.importKey("raw", ENC.encode(env.IDV_SUBJECT_KEY),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64u(await crypto.subtle.sign("HMAC", k, ENC.encode(`idv|${IDV_KEY_VERSION}|${di}`)));
+}
+
+// 생년월일 잠금(§5-3 ㅁ 「생년월일을 잠그는 열쇠」 · 2026-11-15 결정 나′). 가입 8 은 이 암호문을
+// **풀지 않고** `birthdate_enc` 에 적는다. 32바이트가 아니면 닫힌다(쪽지 열쇠와 같은 규칙).
+export const BIRTHDATE_V = "b1";
+// 열쇠 모양 판정은 이 함수 하나다 — 창구의 준비 검사가 **회사를 부르기 전에** 같은 판정을 쓴다.
+// 존재만 보고 길이를 잠글 때 처음 보면, 잘못 넣은 열쇠가 표식 · 회사 호출 뒤에야 500 으로 드러난다.
+export function birthdateKeyBytes(env) {
+  const raw = env.BIRTHDATE_KEY;
+  if (typeof raw !== "string" || !raw) return null;
+  try { const b = unb64u(raw); return b.length === 32 ? b : null; } catch { return null; }
+}
+export async function sealBirthdate(env, ymd) {
+  const bytes = birthdateKeyBytes(env);
+  if (!bytes) throw new Error("BIRTHDATE_KEY must be 32 bytes of base64url");
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt"]);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce,
+    additionalData: ENC.encode(`${BIRTHDATE_V}|birthdate|${env.APP_ORIGIN}`) }, key, ENC.encode(ymd));
+  return `${BIRTHDATE_V}.${b64u(nonce)}.${b64u(ct)}`;
+}
+
+// 만 14세 판정(가입 6 · 서버가 센다). 생년월일은 `YYYYMMDD` 이고 오늘은 **한국 날짜**로 센다.
+// 모양이 틀리거나 없는 날짜면 null — 부르는 쪽은 그것을 깨진 답(`idv_failed`)으로 본다.
+// 생일 당일부터 한 살을 더한다(만 나이).
+export function age14Ok(ymd, now = Date.now()) {
+  if (typeof ymd !== "string" || !/^\d{8}$/.test(ymd)) return null;
+  const y = +ymd.slice(0, 4), m = +ymd.slice(4, 6), d = +ymd.slice(6, 8);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  const k = new Date(now + 9 * 3600e3);          // 한국 시각(UTC+9 · 일광절약 없음)
+  const ky = k.getUTCFullYear(), km = k.getUTCMonth() + 1, kd = k.getUTCDate();
+  if (y * 10000 + m * 100 + d > ky * 10000 + km * 100 + kd) return null;   // 미래 날짜는 깨진 답
+  const age = ky - y - (km * 100 + kd < m * 100 + d ? 1 : 0);
+  return age >= 14;
+}

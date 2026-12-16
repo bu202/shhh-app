@@ -32,6 +32,10 @@ import { overdueResolutions, barrierAlert } from "./ledger.js";
 // `scripts/test-dist.mjs` 가 서버 값과 화면 값이 같은 원본에서 나왔는지 대조한다.
 import { BUILD_ID } from "./build-id.js";
 import {
+  TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash,
+  claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
+} from "./note.js";
+import {
   deletionMark, DELETION_KEY_VERSION, readMode, ledgerAnswers, drainState,
   acquireLease, leaseAlive, releaseLease, LEASE_MODES_REQUEST,
   markPending, markConfirmed, sweepConfirmed, cleanupState, deletionEvidenceUsable,
@@ -137,7 +141,7 @@ const logSafe = (v, max = 80) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+
 const cors = (env, req) => {
   const o = req.headers.get("Origin");
   return allowed(env, o)
-    ? { ...SEC, "Access-Control-Allow-Origin": o, "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Shh-Build", "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS" }
+    ? { ...SEC, "Access-Control-Allow-Origin": o, "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Shh-Build,X-Shh-Guest", "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS" }
     : { ...SEC };
 };
 
@@ -204,6 +208,12 @@ export const ERROR_CODES = Object.freeze({
   // ⚠️ 문장은 옛 판이다 — 새 문장으로 바꾸는 것은 묶음 4 다([R-ERR-8] · 계획 §7).
   "이미 처리된 가입 요청이에요. 다시 시작해 주세요": "signup_state_used",
   "가입에 실패했어요": "signup_failed",
+  // 가입 6(본인확인 창구). 원본은 설계서 §6-3 ㄴ · `idv_disabled` 는 §12-2 ㄴ.
+  "본인확인이 아직 준비되지 않았어요": "idv_disabled",
+  "본인확인이 끝나지 않았어요. 다시 시도해 주세요": "idv_failed",
+  "본인확인을 너무 자주 시도하셨어요. 잠시 뒤에 다시 시도해 주세요": "idv_rate_limited",
+  "이미 가입돼 있어요. 로그인해 주세요": "already_member",
+  "만 14세 미만은 가입하실 수 없어요": "age_not_allowed",
 });
 export const withCode = (body) =>
   body && typeof body.error === "string" && body.code === undefined
@@ -619,7 +629,8 @@ export async function stateTombstone(env, state) {
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64u(await crypto.subtle.sign("HMAC", k, ENC.encode(state)));
 }
-export const TOMBSTONE_KEY_VERSION = 1;
+// 표식 열쇠 판의 원본은 `note.js` 다(순환 import 를 피한다) — 여기서는 그대로 다시 내보낸다.
+export { TOMBSTONE_KEY_VERSION };
 
 // ── 처리정지 재개 티켓 ───────────────────────────────────────────────────
 // 정지된 계정으로 OAuth 인증이 성공했을 때 **세션 대신** 발급하는 값이다.
@@ -785,6 +796,10 @@ const readCookie = (req, name = COOKIE) => {
 const TXN = "shh_t";
 const setTxn = (t) => `${TXN}=${t}; ${ATTRS}; Max-Age=600`;
 const clearTxn = () => `${TXN}=; ${ATTRS}; Max-Age=0`;
+// 웹 가입 쿠키([R-SEAL-10] ②). 세션 쿠키와 같은 속성 · Domain 없음 · 쪽지 수명(10분)보다 오래 안 산다.
+// 이름은 세션(`shh_s`) · 거래(`shh_t`) · 재개(`shh_rz`) 쿠키와 겹치지 않는다.
+const SIGNUP_COOKIE = "shh_g";
+const setSignupCookie = (note) => `${SIGNUP_COOKIE}=${note}; ${ATTRS}; Max-Age=${NOTE_TTL / 1000}`;
 // 표가 없거나 다르면 거짓. state 에 표가 안 실린 옛 왕복도 거짓이다(10분이면 다 만료된다).
 const bound = async (env, req, st) => !!st.txn && (await sameSecret(st.txn, await sha256(readCookie(req, TXN))));
 
@@ -1107,6 +1122,33 @@ async function countVerdict(env, req, bucket) {
     //    닫는 쪽으로 실패하는 상태다 — 리미터만 열어 둘 이유가 없다.
     return BROKEN;
   }
+}
+
+// ── ③ 본인확인 횟수 제한(가입 6 · `PWA3-45` 가: 짧은 창 하나 + 하루 총량 하나 · 접속 위치 기준) ──
+// `RL_MAX` 와 따로 둔다 — 그 표는 분당 한 숫자짜리 버킷이고, 이것은 창이 둘이며 숫자가 아직 비어 있다
+// (`PWA3-45a` · APP-5). 비어 있으면 창구가 이 앞에서 `idv_disabled` 로 끝나 여기에 오지 않는다.
+// 세는 방식은 위 `countVerdict` 와 같다(게이트를 든 UPSERT 한 문장 · 넘긴 뒤에는 더 세지 않는다).
+// 용도 이름은 `idv` 하나이고 창의 이름(`s` · `d`)으로 갈린다.
+async function idvVerdict(env, req, now = Date.now()) {
+  if (!env.LEDGER) return BROKEN;
+  const who = req.headers.get("CF-Connecting-IP") || "anon";
+  for (const [win, ms, max] of [["s", GATE6.idvShort.windowMs, GATE6.idvShort.max], ["d", IDV_DAY_MS, GATE6.idvDaily.max]]) {
+    const key = await rlBucket(env, `idv|${win}|${who}|${Math.floor(now / ms)}`);
+    if (!key) return BROKEN;
+    try {
+      const r = await env.LEDGER.prepare(
+        `INSERT INTO rate_limits (bucket, n, expires_at)
+         SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM maintenance
+                                         WHERE id = 1 AND mode IN ('open', 'maintenance'))
+         ON CONFLICT (bucket) DO UPDATE SET n = rate_limits.n + 1
+           WHERE rate_limits.n <= ?3
+         RETURNING n`).bind(key, now + ms * 2, max).first();
+      if (!r || r.n > max) return OVER;
+    } catch {
+      return BROKEN;
+    }
+  }
+  return OK;
 }
 
 // ⛔ **응답을 직접 만들지 않는다** — 헤더를 손으로 적으면 `json()` 과 갈라진다(인코딩 선언이
@@ -1687,6 +1729,8 @@ const ROUTES = [
   // 모르는 제공자 이름은 여기서 안 걸린다 = 알 수 없는 라우트 = 404, 쓰기 0건.
   [new RegExp(`^/login/(?:${PROVIDER_RE})$`), ["GET"], false, null, false, "query"],
   [/^\/signup\/start$/, ["POST"], true, "signup", false, "header"],
+  // 가입 6 — 본인확인 창구(조각 ② · 결정16-다: 가입 칸을 같이 쓴다 · 숫자 올리기는 ③). 세션이 없다.
+  [/^\/signup\/idv$/, ["POST"], true, "signup", false, "header"],
   [new RegExp(`^/(?:cb|exchange)/(?:${PROVIDER_RE})$`), ["GET"], true, "login", false, "state"],
   [/^\/session$/, ["DELETE"], true, "write", true, "header"],
   [/^\/book$/, ["GET"], true, "read", true, "header"],
@@ -2360,6 +2404,65 @@ async function route(req, env, rc) {
       if (P[provider].scope) q.set("scope", P[provider].scope);
       const r = json(env, req, { url: P[provider].auth + "?" + q });
       r.headers.append("Set-Cookie", setTxn(txn));
+      return r;
+    }
+
+    // ── 0-4. 가입 6 — 본인확인 창구(계획서 §13 조각 ② · 설계서 §14 가입 6 행 · 규칙 [R-ST-4]) ──
+    // 비유: 번호표(단계 5 쪽지)를 들고 온 손님만 신분증 창구에 앉힌다. 창구는 **회사에 묻기 전에**
+    // 「이 가입 시도는 썼다」 도장(표식 ⓐ)부터 찍는다 — 그래서 같은 시도로 몇 번을 와도 돈 드는
+    // 확인은 한 번뿐이다. 성공하면 단계 6 쪽지를 가입 쿠키로 바꿔 끼운다([R-SEAL-10] ②).
+    // ⛔ 사람 확인은 여기 없다 — 가입 5 창구 몫이고 그 창구는 ③ 에서 옛 문의 사람 확인과 함께 옮긴다.
+    // ⛔ 앱이 이 창구에 쪽지를 내는 통로는 설계에 아직 없다 — 지금은 웹 가입 쿠키만 받는다.
+    // ⛔ 실패 · 거절 답은 가입 쿠키를 건드리지 않는다(앞 쪽지가 그대로 남는다 · [R-SEAL-10] ②).
+    if (path === "/signup/idv") {
+      const o = req.headers.get("Origin");
+      if (!o || !allowed(env, o)) return json(env, req, { error: "허용되지 않은 요청이에요" }, 403);
+      // 잠긴 문(규칙 [R-IDV-1] · §12-2 ㄴ). **무엇보다 먼저** — 문이 열리기 전에는 실패 · 횟수 제한의
+      // 답이 나오지 않는다(135a). ⛔ 다른 칸 · `Retry-After` 를 싣지 않는다(135).
+      if (!gate6Open()) return json(env, req, { error: "본인확인이 아직 준비되지 않았어요" }, 503);
+      if (!signupPossible(env) || !env.SIGNUP_NOTE_KEY || !env.IDV_SUBJECT_KEY || !birthdateKeyBytes(env))
+        return json(env, req, { error: "회원가입이 아직 준비되지 않았어요" }, 503);
+      const used = () => json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요" }, 409);
+      const body = await readBody(req);
+      const provider = body && typeof body.provider === "string" ? body.provider : "";
+      // 쪽지 검사(봉인 · 제공자 · 단계 · 만료 · 손님 확인값)가 횟수 제한 · 표식보다 앞이다([R-ST-4] ⑤ · 141o).
+      // 안 맞으면 표식 없이 한 답이다 — 어느 칸이 틀렸는지 말하지 않는다(§7-1 ㄱ).
+      const now = Date.now();
+      const note = isProvider(provider) ? await openNote(env, readCookie(req, SIGNUP_COOKIE), {
+        provider, expect: 5, guest: req.headers.get("X-Shh-Guest") || "", now, noteMax: GATE6.noteMax,
+      }) : null;
+      if (!note) return used();
+      const v = await idvVerdict(env, req, now);
+      if (v === BROKEN) return guardClosed(env, req, path);
+      if (v === OVER) return json(env, req, { error: "본인확인을 너무 자주 시도하셨어요. 잠시 뒤에 다시 시도해 주세요" }, 429,
+        { "Retry-After": String(Math.ceil(GATE6.idvShort.windowMs / 1000)) });
+      // 표식 ⓐ — 회사를 부르기 **전**이다. 진 요청 · 이미 소진된 시도는 부르지 않는다.
+      // lastExp = 이 쪽지 만료 + 쪽지 수명: 같은 가입 시도의 다른 단계 5 쪽지는 단계 4 쪽지가 살아
+      // 있을 때만 나므로 그 만료가 이 값을 넘지 못한다 — 다시 딸 수 있는 쪽지가 남은 동안 행이 안 치워진다.
+      const hash = await attemptHash(env, note.a);
+      if (!(await claimIdv(env, { hash, noteExp: note.exp, lastExp: note.exp + NOTE_TTL, now }))) return used();
+      // 여기부터 이 가입 시도는 소진됐다 — 실패 · 답 유실도 다시 부르지 않는다([R-ST-4] ③ · 141h · 141i).
+      const failed = () => json(env, req, { error: "본인확인이 끝나지 않았어요. 다시 시도해 주세요" }, 400);
+      const token = body && typeof body.idv === "string" && body.idv.length <= 2048 ? body.idv : "";
+      if (!token) return failed();
+      const ans = await jsonFetch(GATE6.idvVerifyUrl, {
+        method: "POST", body: JSON.stringify({ token }), headers: { "Content-Type": "application/json" },
+      });
+      // 성공인데 필수 칸이 빠진 답은 통과가 아니다([R-HUM-1] ④ 의 선례).
+      if (!ans || ans.success !== true || typeof ans.di !== "string" || !ans.di) return failed();
+      const ok14 = age14Ok(ans.birthdate, now);
+      if (ok14 === null) return failed();
+      const d = await idvSubjectHash(env, ans.di);
+      // 겹침(`PWA3-44` 가) — 어느 문으로 가입했는지는 말하지 않는다.
+      if (await env.DB.prepare("SELECT 1 FROM users WHERE idv_subject_hmac = ? AND {FENCE}").bind(d).first())
+        return json(env, req, { error: "이미 가입돼 있어요. 로그인해 주세요" }, 409);
+      if (!ok14) return json(env, req, { error: "만 14세 미만은 가입하실 수 없어요" }, 403);
+      const next = await makeNote(env, provider, {
+        s: 6, a: note.a, g: note.g, pk: note.pk,
+        d, dv: IDV_KEY_VERSION, age14: true, bd: await sealBirthdate(env, ans.birthdate),
+      }, { now, noteMax: GATE6.noteMax });
+      const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
+      r.headers.append("Set-Cookie", setSignupCookie(next));
       return r;
     }
 
