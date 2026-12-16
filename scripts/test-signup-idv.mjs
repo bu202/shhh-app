@@ -339,10 +339,10 @@ const count = (env, table, where = "", ...a) =>
     rs = await Promise.all([idv(env, x.text + "x"), idv(env, y.text)]);
     assert.ok(rs[0].code === "signup_state_used" && rs[0].set === null && rs[1].status === 204 && co.calls === 1,
       t("G13: 하나만 든 다툼이 다르게 끝났다"));
-    // 1: 하나는 가입 칸(분당 10)에서 `rate_limited`, 하나는 지난다 · 막혔던 쪽지를 다시 내면 소진이다.
+    // 1: 하나는 가입 칸(분당 40 · 결정16-다)에서 `rate_limited`, 하나는 지난다 · 막혔던 쪽지를 다시 내면 소진이다.
     [x, y] = await two();
     const IPX = "198.51.100.253";
-    for (let i = 0; i < 10; i++) await idv(env, "junk", { ip: IPX });
+    for (let i = 0; i < 40; i++) await idv(env, "junk", { ip: IPX });
     rs = await Promise.all([idv(env, x.text, { ip: IPX }), idv(env, y.text)]);
     assert.ok(rs[0].status === 429 && rs[0].code === "rate_limited" && rs[0].set === null && rs[1].status === 204 && co.calls === 2,
       t(`G13: 가입 칸에 걸린 다툼이 다르게 끝났다 ${rs.map((r) => r.code || r.status)}`));

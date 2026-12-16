@@ -39,6 +39,7 @@ npx wrangler pages secret put KAKAO_ID --project-name shhh-app
 #  SIGNUP_NOTE_KEY  — 새 가입 길(가입 4~8)의 봉인 쪽지 전용 AES-GCM 키 · 정확히 32바이트.
 #  IDV_SUBJECT_KEY  — 가입 6 본인확인 구분값 요약 HMAC 열쇠. 겸용 금지. 창구가 잠겨 있어 아직 등록 안 함.
 #  BIRTHDATE_KEY    — 가입 6 생년월일 잠금 AES-GCM 열쇠 · 정확히 32바이트. 아직 등록 안 함.
+#  PROVIDER_TOKEN_KEY — 가입 4 처음 오신 분의 제공자 열쇠를 쪽지에 잠그는 AES-GCM 열쇠 · 정확히 32바이트. 아직 등록 안 함.
 #                     가입 6 본인확인 창구가 읽는다(PWA-4 조각 ②) · 창구가 잠겨 있어 등록하지 않았다.
 #  DELETION_KEY     — 삭제 표식 HMAC. 없으면 계정 삭제 503.
 #  READY_KEY        — /api/ready 진단용 운영자 키(`X-Ready-Key` 헤더). 없으면 진단을 아무도

@@ -178,14 +178,14 @@ const get = (env, url, headers = {}) =>
       t(`D3(${name}): ★ 계정 API 가 JSON 이 아닌 것을 줬다 — 화면 코드가 깨진다`));
     assert.equal((await api.json()).updateRequired, true,
       t(`D3(${name}): 계정 API 426 에 갱신 표시가 없다`));
-    // 가입 시작(옛 빌드)
-    const su = await worker.fetch(new Request("https://api.test/api/signup/start",
+    // 가입 5 사람 확인 창구(옛 빌드 · 옛 가입 시작 창구는 조각 ③ 에서 지웠다)
+    const su = await worker.fetch(new Request("https://api.test/api/signup/human",
       { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/json",
                                    [BUILD_HEADER]: "old-build" },
-        body: JSON.stringify({ provider: "kakao", terms: true, age14: true, pv: "x" }) }), env);
-    assert.equal(su.status, 426, t(`D3(${name}): 옛 빌드 가입 시작이 ${su.status} 다`));
+        body: JSON.stringify({ provider: "kakao" }) }), env);
+    assert.equal(su.status, 426, t(`D3(${name}): 옛 빌드 가입 5 요청이 ${su.status} 다`));
     assert.match(su.headers.get("Content-Type") || "", /application\/json/,
-      t(`D3(${name}): ★ 가입 시작이 JSON 이 아닌 것을 줬다`));
+      t(`D3(${name}): ★ 가입 5 가 JSON 이 아닌 것을 줬다`));
     // 현재 빌드의 계정 API 도 JSON 이고, **세션 없이 200 이 나오는 구성은 없다.**
     // ⚠️ 상태코드는 구성마다 다르다 — 값싼 문(envelope 검사)이 먼저 401 을 주는 구성도 있고
     //    남용 방어·게이트가 먼저 503 을 주는 구성도 있다. 여기서 재는 것은 **모양**이다.
@@ -291,7 +291,7 @@ const get = (env, url, headers = {}) =>
   for (const p of ["/login/kakao", "/login/naver", "/cb/kakao", "/cb/naver"])
     assert.equal(isNavPath(p), true, t(`D7: ${p} 가 최상위 이동으로 안 잡힌다`));
   for (const p of ["/exchange/naver", "/book", "/me", "/health", "/ready", "/policies",
-                   "/signup/start", "/friends", "/session"])
+                   "/signup/human", "/friends", "/session"])
     assert.equal(isNavPath(p), false, t(`D7: ${p} 가 최상위 이동으로 잡힌다`));
 }
 

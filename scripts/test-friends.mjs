@@ -1491,7 +1491,7 @@ function befriend(env, a, b, status = "accepted") {
   // 없는 것: 아무 주소, 모르는 제공자, method 불일치.
   for (const [m, p] of [["GET", "/이런건없다"], ["POST", "/health"], ["GET", "/login/없는것"],
                         ["GET", "/friends/code"], ["DELETE", "/policies"], ["GET", "/login"],
-                        ["GET", "/cb"], ["GET", "/signup/start"]])
+                        ["GET", "/cb"], ["GET", "/signup/start"], ["POST", "/signup/start"]])  // 옛 가입 문은 조각 ③ 에서 지웠다
     assert.equal(routeFor(m, p), null, `T55: ${m} ${p} 가 라우트로 잡힌다`);
   // 임차증: 주 D1 을 만지는 것만 든다.
   assert.equal(routeFor("GET", "/health").lease, false, "T55: /health 가 임차증을 든다");
@@ -1501,12 +1501,13 @@ function befriend(env, a, b, status = "accepted") {
   for (const [m, p] of [["GET", "/book"], ["PUT", "/book"], ["GET", "/me"], ["DELETE", "/me"],
                         ["GET", "/friends"], ["POST", "/friends"], ["POST", "/friends/code"],
                         ["GET", "/friends/x/book"], ["PUT", "/friends/x"], ["DELETE", "/session"],
-                        ["POST", "/signup/start"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"]])
+                        ["POST", "/signup/idv"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"]])
     assert.equal(routeFor(m, p).lease, true, `T55: ${m} ${p} 가 주 D1 을 만지는데 임차증을 안 든다`);
   // 버킷: **라우트 하나에 하나.** GET 은 세지 않는다.
   assert.equal(routeFor("POST", "/friends").bucket, "friends", "T55: POST /friends 의 버킷이 friends 가 아니다");
   assert.equal(routeFor("POST", "/friends/code").bucket, "rotate", "T55: 회전이 자기 버킷을 안 쓴다");
-  assert.equal(routeFor("POST", "/signup/start").bucket, "signup", "T55: 가입 시작이 자기 버킷을 안 쓴다");
+  assert.equal(routeFor("POST", "/signup/human").bucket, "signup", "T55: 가입 5 가 가입 버킷을 안 쓴다");
+  assert.equal(routeFor("POST", "/signup/human").lease, false, "T55: 주 D1 을 안 만지는 가입 5 가 임차증을 든다");
   assert.equal(routeFor("GET", "/cb/kakao").bucket, "login", "T55: 콜백이 login 버킷이 아니다");
   assert.equal(routeFor("PUT", "/book").bucket, "write", "T55: 단어장 저장이 write 버킷이 아니다");
   // ⚠️ 2026-08-19 정정: 읽기도 **센다**. 예전에는 버킷이 `null` 이라 인증이 필요한 읽기가
@@ -1516,7 +1517,7 @@ function befriend(env, a, b, status = "accepted") {
   for (const [m, p] of [["GET", "/book"], ["PUT", "/book"], ["GET", "/me"], ["PUT", "/me"],
                         ["DELETE", "/me"], ["DELETE", "/session"], ["GET", "/friends"],
                         ["POST", "/friends"], ["POST", "/friends/code"], ["GET", "/friends/x/book"],
-                        ["PUT", "/friends/x"], ["DELETE", "/friends/x"], ["POST", "/signup/start"],
+                        ["PUT", "/friends/x"], ["DELETE", "/friends/x"], ["POST", "/signup/idv"],
                         ["GET", "/cb/kakao"], ["GET", "/exchange/naver"]]) {
     const r = routeFor(m, p);
     assert.ok(r && r.lease && r.bucket,
@@ -1649,7 +1650,7 @@ function befriend(env, a, b, status = "accepted") {
                                 ["/friends", "GET"],
                                 // ⚠️ 여기가 계정을 만드는 자리다. GET 이라고 통과시키면 안 된다.
                                 ["/cb/kakao?code=c&state=s", "GET"], ["/exchange/kakao?code=c&state=s", "GET"],
-                                ["/login/kakao", "GET"], ["/signup/start", "POST"]]) {
+                                ["/login/kakao", "GET"], ["/signup/human", "POST"]]) {
     const r = await call(env, A.token, path, method, method === "GET" ? undefined : {});
     assert.equal(r.status, 503, `T4: 유지보수 중인데 ${method} ${path} 가 통과했다`);
     assert.equal(r.headers.get("Retry-After"), "60", `T4: ${method} ${path} 에 Retry-After 가 없다`);
@@ -1696,7 +1697,7 @@ function befriend(env, a, b, status = "accepted") {
                         ["/friends", "GET"], ["/friends", "POST"], ["/friends/code", "POST"],
                         ["/friends/" + B.uid + "/book", "GET"], ["/session", "DELETE"],
                         ["/login/kakao", "GET"], ["/cb/kakao", "GET"], ["/exchange/kakao", "GET"],
-                        ["/signup/start", "POST"]]) {
+                        ["/signup/human", "POST"]]) {
     const r = await call(env, A.token, p, m, m === "GET" ? undefined : {});
     assert.equal(r.status, 503, `T43: restore_closed 에서 ${m} ${p} 가 허용 목록에 들었다`);
   }
@@ -1858,7 +1859,7 @@ function befriend(env, a, b, status = "accepted") {
 
   for (const [p, m, body] of [["/book", "GET"], ["/book", "PUT", { words: ["새"], version: 1 }],
                               ["/me", "GET"], ["/me", "DELETE", {}], ["/friends", "GET"],
-                              ["/session", "DELETE", {}], ["/signup/start", "POST", { provider: "kakao" }],
+                              ["/session", "DELETE", {}], ["/signup/human", "POST", { provider: "kakao" }],
                               ["/cb/kakao?code=c&state=s", "GET"], ["/exchange/kakao?code=c&state=s", "GET"]]) {
     const r = await call(noLedger, A.token, p, m, body);
     assert.equal(r.status, 503, `T8-a: LEDGER 없이 ${m} ${p} 가 통과했다 — fail-open 이다`);
@@ -1910,7 +1911,7 @@ function befriend(env, a, b, status = "accepted") {
   {
     const SAMPLES = [
       ["GET", "/health"], ["GET", "/ready"], ["GET", "/policies"], ["GET", "/login/kakao"],
-      ["POST", "/signup/start"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"],
+      ["POST", "/signup/human"], ["POST", "/signup/idv"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"],
       ["DELETE", "/session"], ["GET", "/book"], ["PUT", "/book"], ["GET", "/me"],
       ["PUT", "/me"], ["DELETE", "/me"], ["GET", "/friends"], ["POST", "/friends"],
       ["POST", "/friends/code"], ["POST", "/friends/code/ensure"],
@@ -1936,6 +1937,7 @@ function befriend(env, a, b, status = "accepted") {
       const rt = routeFor(m, p);
       if (!rt || rt.lease) continue;
       if (p.startsWith("/login/")) continue;   // 로그인 시작은 게이트가 막는 쪽이 맞다
+      if (p === "/signup/human") continue;     // 가입 5 도 막는 쪽이 맞다 — 주 D1 은 안 만지지만 가입 칸(ledger)을 세고, 점검 중 가입은 열지 않는다
       assert.equal(maintenanceAllows(MODE_UNBOUND, p, m), true, `T8-a1: ${m} ${p} 가 미바인딩에서 막혔다`);
     }
   }
@@ -2635,12 +2637,13 @@ function befriend(env, a, b, status = "accepted") {
     assert.equal(r.status, 404,
       `T90-c: ${path} 가 ${r.status} 다 — 목록 밖 제공자는 없는 주소여야 한다`);
   }
-  // 가입 시작은 라우트가 실재하고 **본문**이 제공자를 말한다 — 그래서 404 가 아니라 400 이다.
-  const rs = await worker.fetch(new Request("https://api.test/api/signup/start", {
+  // 가입 5 는 라우트가 실재하고 **본문**이 제공자를 말한다 — 그래서 404 가 아니다. 이 환경은 쪽지 크기 상한이
+  //    비어 있어(실측 전) 창구가 잠겨 503 이다 — 어느 쪽이든 사람 확인 회사도 DB 도 안 만진다.
+  const rs = await worker.fetch(new Request("https://api.test/api/signup/human", {
     method: "POST", headers: { Origin: ORG, "Content-Type": "application/json" },
-    body: JSON.stringify({ provider: "google", terms: true, age14: true }),
+    body: JSON.stringify({ provider: "google", turnstile: "x" }),
   }), env);
-  assert.equal(rs.status, 400, `T90-c: /signup/start 가 google 로 ${rs.status} 다`);
+  assert.equal(rs.status, 503, `T90-c: /signup/human 이 google 로 ${rs.status} 다`);
   const b1 = before();
   assert.deepEqual(b1, b0, "T90-c: 목록 밖 제공자 요청이 DB 를 만졌다");
 

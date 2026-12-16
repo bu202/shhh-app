@@ -99,13 +99,13 @@ const ledgerWrites = (env) =>
     t("C1: 현재 빌드인데도 막았다 — 아무도 앱을 못 쓴다"));
 }
 
-// ══ C2. 인증이 필요 없는 계정 라우트도 같다 (가입 시작 · 로그인 시작) ══════
+// ══ C2. 인증이 필요 없는 계정 라우트도 같다 (가입 5 사람 확인 · 로그인 시작) ══════
 {
   const env = makeEnv();
   const before = [dbWrites(env), ledgerWrites(env)];
-  const su = await call(env, "/signup/start", { method: "POST", build: "v1-old",
-    body: { provider: "kakao", terms: true, age14: true, pv: "x" } });
-  assert.equal(su.status, 426, t(`C2: 옛 빌드의 가입 시작이 ${su.status} 다`));
+  const su = await call(env, "/signup/human", { method: "POST", build: "v1-old",
+    body: { provider: "kakao" } });
+  assert.equal(su.status, 426, t(`C2: 옛 빌드의 가입 5 요청이 ${su.status} 다`));
   // 로그인 시작은 **최상위 이동**이라 헤더를 붙일 수 없다 — 계약은 쿼리다.
   const noQ = await worker.fetch(new Request("https://api.test/api/login/kakao?return=" + ORIGIN), env);
   assert.equal(noQ.status, 426, t(`C2: 빌드 없는 로그인 시작이 ${noQ.status} 다 — 제공자로 보낸다`));
@@ -379,6 +379,19 @@ const ledgerWrites = (env) =>
     '429|"본인확인을 너무 자주 시도하셨어요. 잠시 뒤에 다시 시도해 주세요"|error',
     '400|"본인확인이 끝나지 않았어요. 다시 시도해 주세요"|error', '409|"이미 가입돼 있어요. 로그인해 주세요"|error',
     '403|"만 14세 미만은 가입하실 수 없어요"|error']) add(k);
+  // 조각 ③(2026-12-16 · 결정20-가): 옛 가입 시작 창구를 지워 그 답 자리가 사라지고, 가입 5 사람 확인 창구가
+  //    같은 문장의 답 자리를 새로 낸다. 남은 답의 문장 · 숫자 · 칸은 그대로다 — 자리 수만 바뀐다.
+  const drop = (k) => { assert.ok(want.get(k) > 0, t(`C10: 지운 자리 「${k}」가 기준값에 없다`)); want.set(k, want.get(k) - 1); };
+  for (const k of ['405|"안 되는 요청이에요"|error', '400|"그런 로그인 방식이 없어요"|error',
+    '503|"회원가입이 아직 준비되지 않았어요"|error', '503|"회원가입이 아직 준비되지 않았어요"|error',
+    '400|"필수 항목을 확인해 주세요"|error,needed', '409|"약관이 새로 바뀌었어요. 앱을 새로고침해 주세요"|error,policyStale,pv',
+    '400|"허용되지 않은 주소예요"|error', '403|"허용되지 않은 요청이에요"|error',
+    '400|"사람 확인이 필요해요. 다시 시도해 주세요"|error,humanCheck']) drop(k);
+  for (const k of ['403|"허용되지 않은 요청이에요"|error', '503|"회원가입이 아직 준비되지 않았어요"|error',
+    '409|"이미 처리된 가입 요청이에요. 다시 시작해 주세요"|error',
+    '400|"사람 확인이 필요해요. 다시 시도해 주세요"|error,humanCheck']) add(k);
+  // Codex 검토(2026-12-16): 사람 확인 창구가 쪽지의 제공자 설정을 회사 호출 전에 다시 본다 — 같은 문장의 자리 하나.
+  add('503|"회원가입이 아직 준비되지 않았어요"|error');
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

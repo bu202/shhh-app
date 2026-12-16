@@ -98,6 +98,7 @@
 | 시크릿 | `SIGNUP_NOTE_KEY`(32바이트 base64url) | Pages | 새 가입 길(가입 4~8)의 봉인 쪽지 전용 암호화 키(32바이트 base64url · 결정13-다). 가입 6 본인확인 창구가 읽는다(PWA-4 조각 ②) · 그 창구는 본인확인 한도 숫자가 비어 있어 잠겨 있다 — 등록하지 않았다 · ⛔ **`TOMBSTONE_KEY` 는 교체 절차가 생기기 전까지 바꾸지 않는다**(새 가입 길의 가입 시도 번호도 그 키로 요약한다 · 계획서 §13 결정13-다 조건 2) |
 | 시크릿 | `IDV_SUBJECT_KEY` | Pages | 본인확인 구분값을 요약하는 HMAC 열쇠(설계서 §5-3 ㅁ · 가입 6). 겸용하지 않는다 — 등록하지 않았다(창구가 잠겨 있다) |
 | 시크릿 | `BIRTHDATE_KEY`(32바이트 base64url) | Pages | 생년월일을 잠그는 AES-GCM 열쇠(설계서 §5-3 ㅁ · 가입 6 · 정확히 32바이트) — 등록하지 않았다(창구가 잠겨 있다) |
+| 시크릿 | `PROVIDER_TOKEN_KEY`(32바이트 base64url) | Pages | 처음 오신 분의 제공자 접근 열쇠를 첫 봉인 쪽지 안에 잠그는 AES-GCM 열쇠(규칙 R-SEAL-10 ① · 가입 4 · 정확히 32바이트) — 등록하지 않았다(없으면 첫 쪽지가 안 나간다) |
 | 시크릿 | **`DELETION_KEY`** | Pages | 계정 삭제 503 |
 | 시크릿 | `KAKAO_ID` `KAKAO_SECRET` `NAVER_ID` `NAVER_SECRET` `GOOGLE_ID` `GOOGLE_SECRET` | Pages | 그 제공자 버튼이 안 뜬다 |
 | 시크릿 | `MASTER_UIDS` | Pages | 아무도 마스터가 아니다 |
@@ -634,7 +635,7 @@ WAF 로도, 우리 코드로도 못 막습니다. D 를 고르면 그 1,000번�
 
 **C(turnstile · 보조)**
 - A 나 B 를 먼저 켠 뒤에 얹는다. **단독으로는 `none`** 이다.
-- 덮는 범위는 `POST /api/signup/start` 와 로그인 콜백뿐이다. 그 밖의 읽기·쓰기는 못 덮는다.
+- 덮는 범위는 `POST /api/signup/human`(가입 5 사람 확인 창구 — 옛 `POST /api/signup/start` 는 2026-12-16 조각 ③ 에서 지웠다)과 로그인 콜백뿐이다. 그 밖의 읽기·쓰기는 못 덮는다.
 
 **D**: 아무것도 하지 않는다. 지금 상태다.
 

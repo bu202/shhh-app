@@ -82,7 +82,7 @@ async function measure(env, fn) {
 // 새 버킷이 표에 생기고 여기 없으면 그 버킷만 측정 밖에 남는다.
 const BUCKET_ROUTE = {
   login: ["/api/cb/kakao", "GET"],
-  signup: ["/api/signup/start", "POST"],
+  signup: ["/api/signup/human", "POST"],
   friends: ["/api/friends", "POST"],
   rotate: ["/api/friends/code", "POST"],
   read: ["/api/book", "GET"],

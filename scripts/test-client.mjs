@@ -91,7 +91,15 @@ function loadClient({ store = {}, routes, loc = {} } = {}) {
   };
   // ⚠️ `subtle` 은 **진짜**를 준다. 가입 화면이 정책 파일 바이트를 직접 해시해 서버 값과
   //    대조하는데, 그 해시를 흉내내면 재려던 것(해시가 다르면 가입 버튼을 안 그린다)을 못 잰다.
-  const crypto = { randomUUID: () => "nonce-fixed", subtle: globalThis.crypto.subtle };
+  const crypto = { randomUUID: () => "nonce-fixed", subtle: globalThis.crypto.subtle,
+                   getRandomValues: (a) => globalThis.crypto.getRandomValues(a) };
+  // 탭 저장소(조각 ③ · 짝 열쇠 원문). 탭마다 따로라 인스턴스마다 새로 만든다.
+  const session = {};
+  const sessionStorage = {
+    getItem: (k) => (k in session ? session[k] : null),
+    setItem: (k, v) => { session[k] = String(v); },
+    removeItem: (k) => { delete session[k]; },
+  };
 
   const fetch = async (url, opt = {}) => {
     const method = (opt.method || "GET").toUpperCase();
@@ -119,40 +127,11 @@ function loadClient({ store = {}, routes, loc = {} } = {}) {
 
   const segs = ["mine", "friends"].map((b) => { const e = makeEl("button"); e.dataset.book = b; return e; });
   const byId = new Map();
-  // ── 사람 확인 위젯 대역 (2026-08-22 · 결정 3) ────────────────────────────
-  // 가입 화면은 외부 스크립트를 `document.head` 에 붙여 받는다. 여기서는 그 붙이는 순간을
-  // 가로채 **성공/실패를 골라 만든다** — 실제 네트워크를 타지 않으면서 두 갈래를 다 잰다.
-  const window = { turnstile: null };
-  let turnstileMode = "ok";        // "ok" · "script-fail" · "render-throw"
+  // 외부 스크립트는 `document.head` 에 붙는다. 붙은 것을 남겨 「무엇을 불러왔나」를 잰다.
+  // (조각 ③) 옛 가입 화면의 사람 확인 위젯 대역은 그 화면과 함께 지웠다 — 가입 5 화면이 생기면 다시 세운다.
+  const window = {};
   const head = makeEl("head");
-  head.appendChild = (c) => {
-    head.children.push(c);
-    if (String(c.src || "").includes("challenges.cloudflare.com")) {
-      if (turnstileMode === "script-fail") {
-        queueMicrotask(() => { for (const fn of c.handlers.error || []) fn({}); });
-      } else {
-        window.turnstile = {
-          // 실제 API 는 **위젯 id 를 돌려준다.** 안 돌려주면 `reset(id)` 을 부를 수 없다 —
-          // 대역이 그 사실을 감추면 화면 코드의 그 결함을 테스트가 못 본다.
-          render(box, opts) {
-            if (turnstileMode === "render-throw") throw new Error("no");
-            box.__opts = opts;
-            // 실제 위젯처럼 **나중에** 토큰을 준다. 즉시 주면 「토큰 없이도 열린다」를 못 잡는다.
-            box.__solve = (tok) => opts.callback(tok);
-            box.__expire = () => opts["expired-callback"]();
-            box.__error = () => opts["error-callback"]();
-            window.turnstile.__box = box;
-            return "widget-1";
-          },
-          // 되돌리기. 몇 번 불렸는지와 어느 id 로 불렸는지를 남긴다.
-          resets: [],
-          reset(id) { window.turnstile.resets.push(id); },
-        };
-        queueMicrotask(() => { for (const fn of c.handlers.load || []) fn({}); });
-      }
-    }
-    return c;
-  };
+  head.appendChild = (c) => { head.children.push(c); return c; };
   const document = {
     head,
     getElementById(id) {
@@ -199,16 +178,15 @@ function loadClient({ store = {}, routes, loc = {} } = {}) {
 
   const inner = new Function(
     "localStorage", "location", "history", "crypto", "fetch", "document", "confirm", "addEventListener",
-    "window",
+    "window", "sessionStorage",
     src,
-  )(localStorage, location, history, crypto, fetch, document, () => confirmAnswer, addEventListener, window);
+  )(localStorage, location, history, crypto, fetch, document, () => confirmAnswer, addEventListener, window, sessionStorage);
 
   return {
-    ...inner, store, calls, document, segs, location, window, replaced, reloads,
+    ...inner, store, session, calls, document, segs, location, window, replaced, reloads,
     fireStorage: (key, newValue) => { for (const fn of winHandlers.storage || []) fn({ key, newValue }); },
     fireOnline: () => { for (const fn of winHandlers.online || []) fn({}); },
     onlineHandlers: () => (winHandlers.online || []).length,
-    setTurnstileMode: (m) => { turnstileMode = m; window.turnstile = null; },
     setRoutes: (fn) => { route = fn; },
     setConfirm: (v) => { confirmAnswer = v; },
     deletes: (path) => calls.filter((c) => c.method === "DELETE" && c.path === path).length,
@@ -887,36 +865,19 @@ await T("친구 갈래를 떠난 뒤 늦게 온 응답이 내 단어장 화면�
   });
 }
 
-// ══ 회원가입 화면 ═══════════════════════════════════════════════════════
-// 왜 여기서 재나: 가입 화면은 **비동기로 여러 파일을 받아 해시까지 맞춰 보는** 화면이다.
-// 이런 화면이 실패했을 때 무슨 일이 나는지는 정규식으로 소스를 훑어서는 알 수 없다 —
-// 친구 목록이 「불러오는 중이에요…」에서 영영 멈췄던 것이 정확히 그 종류의 결함이었다.
-await T("회원가입 화면 — 정책 해시 대조 · 필수 체크 · 실패 처리 · 연타 잠금", async () => {
-  const t = (m) => m;                                  // 이 파일은 이름이 아니라 메시지로 말한다
-  // ⚠️ **`tick()` 만으로는 부족하다.** 가입 화면은 `crypto.subtle.digest` 를 기다리는데
-  //    그건 마이크로태스크가 아니라 **매크로태스크**로 풀린다 — tick 을 아무리 돌려도
-  //    「약관을 불러오고 있어요…」에서 멈춘 것처럼 보인다. 실제 화면의 결함이 아니라
-  //    기다리는 방법이 틀린 것이라, 여기서 진짜 타이머를 한 번 넘긴다.
+// ══ 회원가입 화면 — 준비 중(2026-12-16 · 조각 ③ · 결정19-다) ════════════════════
+// 옛 가입 문(약관 체크 · 사람 확인 · 가입 시작)은 닫혔다. 새 길의 화면은 가입 4 ~ 8 이 다 생긴 뒤
+// 한 조각에서 짠다 — 그동안 이 화면이 **되지 않는 버튼을 그리지 않는지**와, 로그인 시작이 짝 열쇠
+// 요약을 **아직 안 싣는지**를 잰다(결정23-나). (옛 화면 시험 1 ~ 10 은 옛 문과 함께 지웠다.)
+await T("회원가입 화면 — 준비 중 안내 · 옛 문 0 · 로그인 시작에 짝 열쇠 0", async () => {
   const settle = async (rounds = 6) => { for (let i = 0; i < rounds; i++) { await tick(4); await sleep(1); } };
-
-  const SUMMARY = "가입하시면 이렇게 됩니다.\n요약 본문.";
-  const AGE14 = "만 14세 이상입니다.";
-  const enc = new TextEncoder();
-  const sha = async (str) => [...new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", enc.encode(str)))]
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
-  const PV = "abcdef123456";
-  const docsFor = async () => ({
-    terms: { path: "policies/terms-aaa.html", hash: await sha("TERMS") },
-    privacy: { path: "policies/privacy-bbb.html", hash: await sha("PRIVACY") },
-    age14: { path: "policies/age14-ccc.txt", hash: await sha(AGE14) },
-    summary: { path: "policies/summary-ddd.txt", hash: await sha(SUMMARY) },
-  });
-  const bodies = { "policies/age14-ccc.txt": AGE14, "policies/summary-ddd.txt": SUMMARY,
-                   "policies/terms-aaa.html": "TERMS", "policies/privacy-bbb.html": "PRIVACY" };
-
-  // 로그아웃 상태로 앱을 띄우고 게이트를 연다.
-  const openApp = async (routes, store = {}) => {
-    const c = loadClient({ store, routes });
+  const routes = async (m, p) => {
+    if (p === "/health") return { status: 200, body: { ok: true, build: CLIENT_BUILD, ready: true, signupReady: true,
+      providers: ["kakao", "naver", "google"], turnstileSiteKey: "0xTEST" } };
+    return { status: 200, body: { ok: true } };
+  };
+  const openApp = async (o = {}) => {
+    const c = loadClient({ store: {}, routes, ...o });
     for (const fn of c.HOOKS.ready) await fn();
     await settle();
     return c;
@@ -925,279 +886,64 @@ await T("회원가입 화면 — 정책 해시 대조 · 필수 체크 · 실패
   const btn = (c, text) => walk(gate(c)).find((e) => e._text === text);
   const hasText = (c, needle) => allText(gate(c)).includes(needle);
 
-  const baseRoutes = (over = {}) => async (m, p) => {
-    if (p === "/health") return { status: 200, body: { ok: true, build: CLIENT_BUILD, ready: true, signupReady: true,
-      providers: ["kakao", "naver", "google"], turnstileSiteKey: "0xTEST" } };
-    if (p === "/policies") return over.policies ?? { status: 200, body: { pv: PV, docs: await docsFor() } };
-    if (p.startsWith("./policies/")) {
-      const key = p.slice(2);
-      if (over.docFail) return { status: 500, body: {} };
-      return { status: 200, text: over.tamper && key.includes("summary") ? "고쳐진 요약" : bodies[key] };
-    }
-    if (p === "/signup/start") return over.signup ?? { status: 200, body: { url: "https://kauth.kakao.com/go" } };
-    return { status: 200, body: { ok: true } };
-  };
-
-  // 1. **게이트의 길이 셋이다.** 예전에는 「로그인」 하나였고 그것이 곧 가입이었다.
+  // 1. 게이트의 길은 셋이고, 방침 · 약관 링크가 게이트 안에 있다.
   {
-    const c = await openApp(baseRoutes());
-    assert.ok(btn(c, "가입하기"), t("게이트에 가입하기가 없다"));
-    assert.ok(btn(c, "이미 계정이 있어요 — 로그인"), t("게이트에 로그인이 없다"));
-    assert.ok(btn(c, "로그인 없이 둘러보기"), t("게이트에 둘러보기가 없다"));
-    // ★ **게이트 안에 방침·약관 링크가 있다.** 게이트가 화면을 완전히 덮으므로,
-    //   여기 없으면 「무엇을 받는지」에 닿을 방법이 없다.
-    const links = walk(gate(c)).filter((e) => e.attrs && e.tagName === "a");
+    const c = await openApp();
+    assert.ok(btn(c, "가입 준비 중"), "게이트에 「가입 준비 중」이 없다");
+    assert.ok(btn(c, "이미 계정이 있어요 — 로그인"), "게이트에 로그인이 없다");
+    assert.ok(btn(c, "로그인 없이 둘러보기"), "게이트에 둘러보기가 없다");
     const hrefs = walk(gate(c)).filter((e) => e.tagName === "a").map((e) => e.href);
-    assert.ok(hrefs.includes("privacy.html"), t("게이트에 개인정보처리방침 링크가 없다"));
-    assert.ok(hrefs.includes("policies/"), t("게이트에 이용약관 링크가 없다"));
+    assert.ok(hrefs.includes("privacy.html"), "게이트에 개인정보처리방침 링크가 없다");
+    assert.ok(hrefs.includes("policies/"), "게이트에 이용약관 링크가 없다");
   }
-
-  // 2. 가입 화면이 뜨고 **체크 전에는 제공자 버튼이 눌리지 않는다.**
+  // 2. 가입 화면은 준비 중이라고 말하고, 약관 · 옛 가입 문 · 사람 확인 위젯을 부르지 않는다.
   {
-    const c = await openApp(baseRoutes());
-    btn(c, "가입하기").click();
+    const c = await openApp();
+    btn(c, "가입 준비 중").click();
     await settle();
-    assert.ok(hasText(c, "요약 본문"), t("요약 문서가 화면에 안 뜬다"));
-    assert.ok(hasText(c, "만 14세 이상입니다"), t("연령 진술 문구가 안 뜬다"));
-    const kakao = btn(c, "카카오로 가입하기");
-    assert.ok(kakao, t("제공자 버튼이 안 그려졌다"));
-    assert.equal(kakao.disabled, true, t("체크 전인데 가입 버튼이 눌린다"));
-    // 하나만 체크해도 안 된다.
-    const boxes = walk(gate(c)).filter((e) => e.type === "checkbox");
-    assert.equal(boxes.length, 2, t("필수 체크박스가 2개가 아니다"));
-    boxes[0].checked = true;
-    for (const fn of boxes[0].handlers.change || []) fn({});
-    assert.equal(kakao.disabled, true, t("하나만 체크했는데 가입 버튼이 열렸다"));
-    // 둘 다 체크해도 **사람 확인 전에는 안 열린다**(2026-08-22 · 결정 3).
-    boxes[1].checked = true;
-    for (const fn of boxes[1].handlers.change || []) fn({});
-    assert.equal(kakao.disabled, true, t("사람 확인 전인데 가입 버튼이 열렸다"));
-    assert.ok(hasText(c, "사람 확인을 마쳐야"), t("왜 못 누르는지 화면이 말하지 않는다"));
-    // 위젯이 토큰을 주면 열린다.
-    const hv = walk(gate(c)).find((e) => e.className === "signup-human");
-    assert.ok(hv, t("사람 확인 자리가 화면에 없다"));
-    await settle();
-    assert.ok(typeof hv.__solve === "function", t("사람 확인 위젯이 안 그려졌다"));
-    hv.__solve("tok-1");
-    assert.equal(kakao.disabled, false, t("사람 확인을 마쳤는데 가입 버튼이 안 열린다"));
-    // 토큰이 만료되면 **다시 닫힌다.** 남겨 두면 이미 쓴 토큰으로 재시도해 서버가 거절한다.
-    hv.__expire();
-    assert.equal(kakao.disabled, true, t("사람 확인이 만료됐는데 버튼이 열려 있다"));
-    hv.__solve("tok-2");
-    // 가입 시작 본문에 **그 토큰이 실린다.**
-    kakao.click();
-    await settle();
-    const started = c.calls.filter((x) => x.path === "/signup/start");
-    assert.equal(started.length, 1, t("가입 시작이 한 번 안 갔다"));
-    assert.equal(JSON.parse(started[0].body).turnstile, "tok-2", t("가입 시작이 사람 확인 토큰을 안 보냈다"));
-    // 누르면 서버가 준 주소로 간다. **체크 값을 그대로 실어 보낸다.**
-    kakao.click();
-    await settle();
-    const req = c.calls.find((x) => x.path === "/signup/start");
-    assert.ok(req, t("가입 시작 요청이 안 나갔다"));
-    assert.equal(c.location.href, "https://kauth.kakao.com/go", t("제공자 주소로 안 갔다"));
-    // ⚠️ 가입을 그만두면 체크값이 **길게 남지 않는다.**
-    assert.ok(!Object.keys(c.store).some((k) => /terms|age14|policy/i.test(k)),
-      t("체크값이 localStorage 에 남았다"));
+    assert.ok(hasText(c, "새 가입은 준비 중이에요"), "가입 화면이 준비 중이라고 말하지 않는다");
+    assert.ok(hasText(c, "사전과 연습은 그대로"), "사전 · 연습이 열려 있다고 말하지 않는다");
+    assert.ok(btn(c, "이미 계정이 있어요 — 로그인"), "가입 화면에서 로그인으로 못 간다");
+    assert.ok(!walk(gate(c)).some((e) => /가입하기$/.test(e._text || "")), "가입 화면이 되지 않는 가입 버튼을 그렸다");
+    assert.ok(!c.calls.some((x) => /^\/signup\/|^\/policies$|^\.\/policies\//.test(x.path)), "가입 화면이 옛 가입 길을 불렀다");
+    assert.ok(!c.document.head.children.some((s) => String(s.src || "").includes("challenges.cloudflare.com")),
+      "가입 화면이 사람 확인 위젯을 불러왔다");
   }
-
-  // 2-b. T72 — 사람 확인이 **없거나 고장 나면** 가입을 열지 않는다(2026-08-22 · 결정 3).
-  //   ⛔ 위젯을 붙여 놓고 화면이 그 결과를 안 보면 Turnstile 은 장식이 된다. 여기서 재는 것은
-  //      「화면이 토큰 없이는 진행하지 않는다」와 「왜 안 되는지 말한다」 둘이다.
+  // 3. 로그인 시작은 짝 열쇠를 **아직 싣지 않고** 탭 저장소에도 아무것도 두지 않는다(결정23-나).
+  //    방침이 「로그인 도중의 값은 로그인이 끝나면 지워집니다」라 약속한다 — 짝 열쇠는 가입 화면 조각에서 방침 새 판과 함께.
   {
-    // ① 스크립트를 못 받으면 이유를 말한다.
-    const c = await openApp(baseRoutes());
-    c.setTurnstileMode("script-fail");
-    btn(c, "가입하기").click();
-    await settle(); await settle();
-    const boxes = walk(gate(c)).filter((e) => e.type === "checkbox");
-    for (const b of boxes) { b.checked = true; for (const fn of b.handlers.change || []) fn({}); }
-    assert.equal(btn(c, "카카오로 가입하기").disabled, true, t("위젯이 없는데 가입 버튼이 열렸다"));
-    assert.ok(hasText(c, "사람 확인을 불러오지 못했어요"), t("위젯 실패를 화면이 말하지 않는다"));
-    assert.equal(c.calls.filter((x) => x.path === "/signup/start").length, 0,
-      t("사람 확인 없이 가입 시작을 보냈다"));
-  }
-  {
-    // ② 서버가 site key 를 안 주면 위젯을 부르지도 않는다(외부 요청을 만들지 않는다).
-    const c = await openApp(async (m, p) => (p === "/health"
-      ? { status: 200, body: { ok: true, build: CLIENT_BUILD, ready: true, signupReady: true, providers: ["kakao"], turnstileSiteKey: null } }
-      : baseRoutes()(m, p)));
-    btn(c, "가입하기").click();
-    await settle(); await settle();
-    assert.ok(!c.document.head.children.some((e) => String(e.src || "").includes("challenges")),
-      t("site key 도 없이 외부 스크립트를 받아 왔다"));
-    assert.ok(hasText(c, "사람 확인을 불러오지 못했어요"), t("위젯을 못 그린 이유를 말하지 않는다"));
-  }
-  {
-    // ③ 서버가 사람 확인 실패(400 humanCheck)를 주면 **다시 풀라고** 말한다.
-    const c = await openApp(baseRoutes({ signup: { status: 400, body: { humanCheck: true, error: "x" } } }));
-    btn(c, "가입하기").click();
-    await settle(); await settle();
-    const boxes = walk(gate(c)).filter((e) => e.type === "checkbox");
-    for (const b of boxes) { b.checked = true; for (const fn of b.handlers.change || []) fn({}); }
-    const hv = walk(gate(c)).find((e) => e.className === "signup-human");
-    hv.__solve("tok");
-    btn(c, "카카오로 가입하기").click();
-    await settle();
-    assert.ok(hasText(c, "사람 확인을 다시"), t("사람 확인 실패를 다른 오류와 같은 말로 처리했다"));
-  }
-
-  // 3. ★ **정책을 못 받으면 가입 버튼을 안 그린다(fail-closed) + 재시도가 있다.**
-  //    무한 spinner 를 만들지 않는다.
-  for (const [label, over, msg] of [
-    ["서버 오류", { policies: { status: 500, body: {} } }, "약관을 불러오지 못했어요"],
-    ["문서 파일 오류", { docFail: true }, "약관을 불러오지 못했어요"],
-    ["해시 불일치", { tamper: true }, "옛 약관"],
-  ]) {
-    const c = await openApp(baseRoutes(over));
-    btn(c, "가입하기").click();
-    await settle();
-    assert.ok(!btn(c, "카카오로 가입하기"), t(`${label}: 정책을 못 받았는데 가입 버튼이 그려졌다`));
-    assert.ok(hasText(c, msg), t(`${label}: 이유를 말하지 않는다 — 실제 문구: ${allText(gate(c)).slice(0, 120)}`));
-    assert.ok(btn(c, "다시 시도"), t(`${label}: 재시도 버튼이 없다 — 사용자가 할 수 있는 일이 없다`));
-    assert.ok(!hasText(c, "불러오고 있어요…") || btn(c, "다시 시도"),
-      t(`${label}: 「불러오고 있어요」에서 멈췄다`));
-  }
-
-  // 3b. ★ **로그인 가능과 가입 가능은 다른 상태다.**
-  //     재현(2026-08-18): `apiHealth()` 가 `signupReady` 를 버려서, 서버가
-  //     `providers:["kakao"] · signupReady:false` 를 줘도 화면은 「카카오로 가입하기」를
-  //     그렸다. 누르면 `/signup/start` 가 503 이다 — 약관을 다 읽고 체크를 다 채운 사람에게만
-  //     실패가 보이는, 가장 나쁜 순서였다.
-  {
-    const health = (body) => async (m, p) => (p === "/health" ? { status: 200, body } : baseRoutes()(m, p));
-
-    // ① 로그인은 되는데 가입만 잠긴 상태
-    // ⚠️ `ready:true` 다 — 로그인은 되고 **가입 전용 키만** 빠진 상태가 서버에서 실제로 나온다
-    //    (`ready` 는 가입 키를 안 본다). 서버가 늘 싣는 필드를 fixture 가 빠뜨리면 계약 검사가
-    //    fixture 때문에 무너진다.
-    const locked = await openApp(health({ ok: true, build: CLIENT_BUILD, ready: true, providers: ["kakao"], signupReady: false }));
-    btn(locked, "가입하기").click();
-    await settle();
-    assert.ok(!btn(locked, "카카오로 가입하기"), t("가입이 잠겼는데 되지 않는 가입 버튼을 그렸다"));
-    assert.ok(hasText(locked, "지금은 새로 가입할 수 없어요"), t("가입이 잠긴 이유를 말하지 않는다"));
-    assert.ok(btn(locked, "이미 계정이 있어요 — 로그인"), t("가입이 잠겼는데 로그인으로 갈 길이 없다"));
-    // 같은 상태에서 **로그인은 그대로 된다** — 기존 사용자를 같이 막지 않는다.
-    btn(locked, "이미 계정이 있어요 — 로그인").click();
-    await settle();
-    assert.ok(btn(locked, "카카오로 로그인"), t("가입만 잠겼는데 로그인 버튼까지 사라졌다"));
-    // 약관을 **받아 오지도 않는다** — 되지 않을 일에 사용자를 기다리게 하지 않는다.
-    assert.ok(!locked.calls.some((x) => x.path === "/policies"), t("가입이 잠겼는데 약관을 받아 왔다"));
-
-    // ② 제공자가 아예 없다 = 로그인도 가입도 준비 중
-    const none = await openApp(health({ ok: true, build: CLIENT_BUILD, ready: false, providers: [], signupReady: false }));
-    btn(none, "가입하기").click();
-    await settle();
-    assert.ok(hasText(none, "지금은 새로 가입할 수 없어요"), t("제공자가 없는데 가입 안내가 없다"));
-
-    // ③ health 자체가 실패 = **「준비 중」이 아니라 「연결 안 됨」이라고 말한다.**
-    //    사용자가 할 일이 다르다(기다리기 vs 인터넷 확인).
-    const off = await openApp(async (m, p) => (p === "/health" ? { throw: true } : baseRoutes()(m, p)));
-    btn(off, "가입하기").click();
-    await settle();
-    assert.ok(hasText(off, "서버에 연결할 수 없어"), t("연결 실패인데 연결 문제라고 말하지 않는다"));
-    assert.ok(!hasText(off, "지금은 새로 가입할 수 없어요"),
-      t("연결 실패를 「준비 중」이라고 말한다 — 원인이 다른데 같은 말을 한다"));
-  }
-
-  // 4. 오프라인·시간 초과는 **연결 문제라고 말한다.** 원인이 다르면 할 일도 다르다.
-  {
-    const c = await openApp(async (m, p) => (p === "/health"
-      ? { status: 200, body: { ok: true, build: CLIENT_BUILD, ready: true, signupReady: true, providers: ["kakao"] } }
-      : p === "/policies" ? { throw: true } : { status: 200, body: {} }));
-    btn(c, "가입하기").click();
-    await settle();
-    assert.ok(hasText(c, "연결이 안 돼요"), t("오프라인인데 연결 문제라고 말하지 않는다"));
-    assert.ok(btn(c, "다시 시도"), t("오프라인인데 재시도가 없다"));
-  }
-
-  // 5. ★ **가입 시작이 실패하면 버튼이 다시 눌린다.** 영구 disabled 를 만들지 않는다.
-  {
-    const c = await openApp(baseRoutes({ signup: { status: 409, body: { policyStale: true, error: "x" } } }));
-    btn(c, "가입하기").click();
-    await settle();
-    for (const b of walk(gate(c)).filter((e) => e.type === "checkbox")) {
-      b.checked = true;
-      for (const fn of b.handlers.change || []) fn({});
-    }
-    const hvBox = walk(gate(c)).find((e) => e.className === "signup-human");
-    await settle();
-    hvBox.__solve("tok-a");
-    const kakao = btn(c, "카카오로 가입하기");
-    assert.equal(kakao.disabled, false, t("사람 확인을 마쳤는데 가입 버튼이 안 열린다"));
-    kakao.click();
-    await settle();
-    assert.ok(hasText(c, "약관이 새로 바뀌었어요"), t("policyStale 을 사용자 말로 옮기지 않는다"));
-    assert.notEqual(c.location.href, "https://kauth.kakao.com/go", t("실패했는데 제공자로 보냈다"));
-    // ★ **보낸 토큰은 죽은 값이다**(1회용 · 300초). 실패한 뒤에도 들고 있으면 사용자가 같은
-    //   값으로 계속 눌러 `timeout-or-duplicate` 로 또 막힌다 — 화면에 이유가 없는 무한 반복이다.
-    assert.deepEqual(c.window.turnstile.resets, ["widget-1"],
-      t("가입 시작이 실패했는데 사람 확인 위젯을 되돌리지 않았다"));
-    assert.equal(kakao.disabled, true,
-      t("쓴 토큰이 그대로인데 버튼이 열려 있다 — 같은 값으로 다시 보내게 된다"));
-    // 그리고 **막다른 길이 아니다.** 다시 풀면 열린다.
-    hvBox.__solve("tok-b");
-    assert.equal(kakao.disabled, false, t("사람 확인을 다시 했는데 버튼이 영구히 잠겼다"));
-    // 6. 두 번 눌러도 왕복이 둘로 갈라지지 않는다.
-    const before = c.calls.filter((x) => x.path === "/signup/start").length;
-    kakao.click(); kakao.click();
-    await settle();
-    assert.ok(c.calls.filter((x) => x.path === "/signup/start").length <= before + 1,
-      t("가입 버튼 연타가 왕복을 여러 개 만들었다"));
-    // 두 번째 왕복이 **다른 토큰**을 보냈다. 같은 값이면 서버가 중복으로 거절한다.
-    const sent = c.calls.filter((x) => x.path === "/signup/start").map((x) => JSON.parse(x.body).turnstile);
-    assert.deepEqual([...new Set(sent)], sent, t("가입 시작이 같은 사람 확인 토큰을 두 번 보냈다"));
-  }
-
-  // 7. ★ **로그인으로 왔는데 계정이 없으면 가입 화면으로 안내한다.** 「실패했어요」가 아니다.
-  {
-    const c = await openApp(baseRoutes(), {});
-    // 서버가 `#login=signup_required` 로 되돌려보낸 상황을 만든다.
-    const c2 = loadClient({ store: {}, routes: baseRoutes(),
-                            loc: { hash: "#login=signup_required&via=kakao&n=nonce-fixed" } });
-    for (const fn of c2.HOOKS.ready) await fn();
-    await settle();
-    assert.ok(hasText(c2, "아직 가입하지 않으셨어요"), t("가입 안 된 사람에게 가입 화면을 안 띄운다"));
-    // ★ **이유가 맨 위에 있어야 한다.** 재현(2026-08-18 실브라우저): 안내를 먼저 붙였는데
-    //   약관 본문이 그 **위로** 삽입되면서 안내가 화면 맨 아래(974자 중 918번째)로 밀렸다 —
-    //   사용자는 왜 이 화면이 떴는지 못 읽고 긴 약관부터 만난다. Node 테스트는 「있다」만 재고
-    //   「어디 있다」를 안 재서 통과하고 있었다.
-    {
-      const txt = allText(gate(c2));
-      assert.ok(txt.indexOf("아직 가입하지 않으셨어요") < txt.indexOf("요약 본문"),
-        t("안내가 약관 본문 뒤로 밀렸다 — 사용자가 이유를 못 읽는다"));
-    }
-    assert.ok(!c2.TOASTS.some((x) => x.includes("실패")), t("가입 안 됨을 「실패」라고 말한다"));
-    assert.equal(c2.store["shh-via"], undefined, t("가입 안 됐는데 로그인 표시를 세웠다"));
-  }
-
-  // 8. 이미 쓴 가입 요청·옛 약관도 각각 다른 말을 한다.
-  for (const [hash, msg] of [["#login=used", "이미 처리된 가입 요청"], ["#login=stale", "약관이 새로 바뀌었어요"]]) {
-    const c = loadClient({ store: {}, routes: baseRoutes(), loc: { hash } });
-    for (const fn of c.HOOKS.ready) await fn();
-    await settle();
-    assert.ok(hasText(c, msg), t(`${hash} 를 사용자 말로 옮기지 않는다`));
-  }
-
-  // 9. 로그인 갈래는 그대로 남아 있다(기존 사용자를 막지 않는다).
-  {
-    const c = await openApp(baseRoutes());
+    const c = await openApp();
     btn(c, "이미 계정이 있어요 — 로그인").click();
     await settle();
-    assert.ok(btn(c, "카카오로 로그인"), t("로그인 화면에 제공자 버튼이 없다"));
-    assert.ok(btn(c, "처음 오셨나요? 가입하기"), t("로그인 화면에서 가입으로 못 돌아간다"));
-    assert.ok(btn(c, "로그인 없이 둘러보기"), t("로그인 화면에 둘러보기가 없다"));
-  }
-
-  // 10. 서버에 못 물어봤으면 **가입 버튼도 안 그린다**(로그인 버튼과 같은 판단).
-  {
-    const c = await openApp(async (m, p) => (p === "/health" ? { status: 500, body: {} }
-      : p === "/policies" ? { status: 200, body: { pv: PV, docs: await docsFor() } }
-      : p.startsWith("./policies/") ? { status: 200, text: bodies[p.slice(2)] } : { status: 200, body: {} }));
-    btn(c, "가입하기").click();
+    btn(c, "카카오로 로그인").click();
     await settle();
-    assert.ok(!btn(c, "카카오로 가입하기"), t("서버에 못 물어봤는데 가입 버튼을 그렸다"));
-    assert.ok(hasText(c, "서버에 연결할 수 없어"), t("연결 문제라고 말하지 않는다"));
+    assert.match(c.location.href, /\/login\/kakao\?/, `로그인 시작 주소가 아니다 (${c.location.href})`);
+    assert.ok(!/[?&]g=/.test(c.location.href), "로그인 시작에 짝 열쇠 요약이 실렸다 — 방침이 아직 설명하지 않는 값이다");
+    assert.deepEqual(Object.keys(c.session), [], "로그인 시작이 탭 저장소에 무언가를 남겼다");
+  }
+  // 4. 돌아온 자리 — 아직 가입 안 함 · 첫 가입 쪽지를 받음은 각각 다른 말을 하고, 로그인 표시를 안 세운다.
+  for (const [hash, msg] of [["#login=signup_required&via=kakao&n=nonce-fixed", "아직 가입하지 않으셨어요"],
+                             ["#login=signup", "가입 첫 단계를 받았어요"]]) {
+    const c = await openApp({ loc: { hash } });
+    assert.ok(hasText(c, msg), `${hash} 를 사용자 말로 옮기지 않는다`);
+    assert.ok(!c.TOASTS.some((x) => x.includes("실패")), `${hash} 를 「실패」라고 말한다`);
+    assert.equal(c.store["shh-via"], undefined, `${hash} 인데 로그인 표시를 세웠다`);
+  }
+  // 5. 네이버 갈래(/exchange) — 첫 가입 쪽지 답(`signup:true`)을 로그인 성공으로 읽지 않는다.
+  {
+    const c = loadClient({ store: { "shh-nonce": "nonce-fixed" }, loc: { search: "?code=c1&state=s1" },
+      routes: async (m, p) => (p.startsWith("/exchange/") ? { status: 200, body: { ok: true, signup: true } } : routes(m, p)) });
+    for (const fn of c.HOOKS.ready) await fn();
+    await settle();
+    assert.ok(hasText(c, "가입 첫 단계를 받았어요"), "첫 가입 쪽지 답을 사용자 말로 옮기지 않는다");
+    assert.equal(c.store["shh-via"], undefined, "첫 가입 쪽지 답을 로그인 성공으로 읽었다");
+  }
+  // 6. 로그인 화면에서 가입 쪽으로 돌아가는 길은 「준비 중」으로 남는다.
+  {
+    const c = await openApp();
+    btn(c, "이미 계정이 있어요 — 로그인").click();
+    await settle();
+    assert.ok(btn(c, "처음 오셨나요? 가입 준비 중"), "로그인 화면에서 가입 안내로 못 돌아간다");
   }
 });
 
@@ -1904,7 +1650,7 @@ await T("down → 401: 옛 친구·초대 데이터가 되살아나지 않는다
     const gate = c.document.getElementById("gate");
     assert.ok(allText(gate).length >= 0);
     // 게이트를 직접 연다(첫 화면 게이트가 이미 열려 있을 수도 있다).
-    const join = walk(gate).find((e) => e._text === "가입하기");
+    const join = walk(gate).find((e) => e._text === "가입 준비 중");
     if (join) join.click();
     await tick(); await tick();
     const txt = allText(gate);
@@ -1953,7 +1699,8 @@ await T("down → 401: 옛 친구·초대 데이터가 되살아나지 않는다
     const b = walk(c.document.getElementById("gate")).find((e) => e._text === "카카오로 로그인");
     assert.ok(b, "로그인 버튼을 못 찾았다");
     b.click();
-    await tick(4);
+    // 로그인 시작 주소는 짝 열쇠 요약(SHA-256)을 기다린 뒤 만들어진다(조각 ③) — 해시는 매크로태스크로 풀린다.
+    for (let i = 0; i < 6; i++) { await tick(4); await sleep(1); }
     assert.ok(/[?&]b=/.test(c.location.href),
       `로그인 시작 주소에 세대가 없다: ${c.location.href}`);
     assert.ok(c.location.href.includes("b=" + encodeURIComponent(CLIENT_BUILD)),
@@ -1987,8 +1734,7 @@ if (failed.length) {
 }
 console.log(`test-client: ${n}개 통과 — 로그아웃·계정삭제·친구철회 실패 처리 · 저장 완료 판정`
   + ` · 친구 목록 로딩/실패/재시도/스키마/중복요청 · 탭 간 편집 세대 · OAuth 왕복 시간 제한`
-  + ` · 가입 화면(정책 해시 대조 · 필수 체크 · 실패/재시도 · 연타 잠금 · signup_required 안내`
-  + ` · T72 사람 확인 위젯: 토큰 전에는 잠김 · 만료 시 재잠금 · 본문에 토큰 · 위젯 실패 안내)`
+  + ` · 가입 화면(준비 중 안내 · 옛 가입 길 0 · 로그인 시작에 짝 열쇠 0 · 탭 저장소 0 · signup_required · 첫 가입 쪽지 안내)`
   + ` · 계정 서버 닫힘(503) 3상태: 표시 보존 · 계정 단정 금지 · 동작 숨김 · 복구`
   + ` · T84 초대 코드 생성은 명시적 POST(코드 없음 정상 표시 · 회전 미호출 · 실패·재시도)`
   + ` · T85 실패한 세션 폐기의 영속 재시도(표식 유지·해제 · 다음 실행 · 초기화 비차단 · 새 세션 보호)`

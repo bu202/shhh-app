@@ -96,6 +96,9 @@ const takeNonce = () => {
 // ⚠️ **`b` 는 이 화면의 세대다**(2026-08-27 · 위협 80). 로그인 시작은 최상위 이동이라 헤더를
 //    붙일 수 없어서 쿼리로 나른다. 서버는 이 값이 자기 세대와 다르면 **제공자로 보내기 전에**
 //    426 으로 끝낸다 — 옛 PWA 가 왕복을 다 돌고 나서 실패하지 않게 한다.
+// (2026-12-16 · 조각 ③ · 결정23-나) 짝 열쇠 요약(`g`)은 **아직 싣지 않는다.** 서버는 받을 준비가 돼 있지만,
+//    원문을 탭 저장소에 두면 개인정보처리방침이 「로그인이 끝나면 지워집니다」라 약속한 것과 어긋난다.
+//    짝 열쇠는 그것을 쓰는 가입 화면 조각에서 방침 새 판과 함께 넣는다.
 const loginUrl = (provider) =>
   `${API}/login/${provider}?return=${encodeURIComponent(location.origin + location.pathname)}`
   + `&n=${encodeURIComponent(newNonce())}`
@@ -115,6 +118,7 @@ const buildHeaders = () => {
 // 이 대조가 필요한 이유: 설치형 PWA 의 서비스워커가 옛 문서를 캐시에 들고 있으면,
 // 화면은 옛 약관을 보여주는데 서버는 새 해시를 기록하는 상태가 된다.
 // 그때는 **가입 버튼을 아예 그리지 않는다**(fail-closed).
+// (조각 ③) 옛 가입 화면과 함께 지금은 부르는 곳이 없다 — 가입 7 약관 화면(조각 ④ 뒤 화면 조각)이 다시 쓴다.
 async function apiPolicies() {
   const t = timeoutSignal(REQUEST_TIMEOUT);
   try {
@@ -145,38 +149,6 @@ async function fetchPolicyDoc(path, expectHash) {
       .map((b) => b.toString(16).padStart(2, "0")).join("");
     if (hash !== expectHash) return { ok: false, kind: "hash_mismatch" };
     return { ok: true, text: new TextDecoder().decode(buf), hash };
-  } catch (e) {
-    return { ok: false, kind: e && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "network" };
-  } finally {
-    t.done();
-  }
-}
-
-// 회원가입 시작. **POST 다** — GET 링크로 만들면 남이 보낸 주소 하나가 약관 수락과 연령
-// 진술을 만들어낸다(사용자는 가입 화면을 본 적이 없는데 기록에는 "수락함"이 남는다).
-// 로그인 표시가 없는 상태의 호출이라 request() 를 안 쓴다.
-async function apiSignupStart(provider, { terms, age14, pv, turnstile }) {
-  const t = timeoutSignal(REQUEST_TIMEOUT);
-  try {
-    const res = await fetch(API + "/signup/start", {
-      method: "POST", credentials: "same-origin", signal: t.signal,
-      headers: { "Content-Type": "application/json", ...buildHeaders() },
-      body: JSON.stringify({
-        provider, terms, age14, pv, turnstile,
-        back: location.origin + location.pathname, n: newNonce(),
-      }),
-    });
-    const d = await res.json().catch(() => null);
-    if (res.ok && d && d.url) return { ok: true, url: d.url };
-    // 원인이 다르면 사용자가 할 일도 다르다. 서버가 준 문구를 그대로 쓰되 종류를 함께 준다.
-    // 사람 확인 실패는 **사용자가 할 일이 다르다**(위젯을 다시 풀어야 한다). 그래서 따로 센다.
-    const kind = res.status === 426 ? "outdated"
-      : d && d.policyStale ? "policy_stale"
-      : d && d.humanCheck ? "human_check"
-      : res.status === 429 ? "rate_limited"
-      : res.status === 503 ? "not_ready"
-      : res.status === 400 ? "invalid" : "server";
-    return { ok: false, kind, message: d && d.error };
   } catch (e) {
     return { ok: false, kind: e && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "network" };
   } finally {
@@ -436,7 +408,7 @@ async function apiHealth() {
     const d = await res.json().catch(() => null);
     // ⚠️ **`signupReady` 를 버리지 않는다.** 버렸을 때 어떻게 되냐면: 서버는 제공자가 설정돼
     //    있으니 `providers:["kakao"]` 를 주고 가입 전용 키는 없어서 `signupReady:false` 를 주는데,
-    //    화면은 앞의 것만 보고 **「카카오로 가입하기」를 그린다.** 누르면 `/signup/start` 가 503 이다.
+    //    화면은 앞의 것만 보고 **「카카오로 가입하기」를 그린다.** 누르면 가입 창구가 503 이다.
     //    로그인은 되는데 가입만 막힌 상태는 실제로 생길 수 있다(키가 다섯이라 하나만 빠질 수 있다).
     // ⚠️ **`turnstileSiteKey` 도 버리지 않는다**(2026-08-22 · 결정 3). 가입 화면이 이 값으로
     //    사람 확인 위젯을 그린다 — 없으면 위젯이 안 뜨고, 위젯이 없으면 서버가 400 을 낸다.
@@ -557,10 +529,10 @@ async function apiExchange(provider, code, state) {
       // 정지된 계정. **세션은 안 왔고 재개 티켓 쿠키만 심어졌다** — 화면이 재개를 물어야 한다.
       if (d && d.suspended) return { ok: false, kind: "suspended", suspended: true };
       if (d && d.signupRequired) return { ok: false, kind: "signup_required" };
-      if (d && d.stateUsed) return { ok: false, kind: "state_used" };
-      if (d && d.policyStale) return { ok: false, kind: "policy_stale" };
       return { ok: false, kind: "server" };
     }
+    // 처음 오신 분 — 첫 가입 쪽지는 쿠키로 왔고 세션은 없다(조각 ③). **로그인 성공으로 읽지 않는다.**
+    if (d && d.signup === true) return { ok: false, kind: "signup_pending" };
     return d && d.ok ? { ok: true, n: d.n, signedUp: !!d.signedUp } : { ok: false, kind: "server" };
   } catch (e) {
     return { ok: false, kind: e && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "network" };

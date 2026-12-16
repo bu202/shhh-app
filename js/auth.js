@@ -534,14 +534,6 @@ if (typeof document !== "undefined") {
 
   // 서버가 실제로 로그인시킬 수 있는 제공자. null = **아직 물어보지 못했다**(연결 실패 포함).
   let PROVIDERS = null;
-  // **가입은 로그인과 따로 준비된다.** 가입 전용 키(SIGNUP_STATE_KEY·TOMBSTONE_KEY)가 빠지면
-  // 서버는 로그인은 시켜 주고 `/signup/start` 만 503 을 낸다. 그 상태를 화면이 모르면
-  // 「가입하기」 버튼을 그려 놓고 누른 사람에게만 실패를 보여준다 — 기다리게 하고 실패시키는 꼴이다.
-  // null = 아직 못 물어봤다 · false = 서버가 지금은 가입을 못 받는다 · true = 받는다.
-  let SIGNUP_READY = null;
-  // 사람 확인 위젯의 **공개** site key(2026-08-22 · 결정 3). null = 서버가 안 줬다 = 위젯을
-  // 그릴 수 없다 = 가입을 시작해 봐야 서버가 400 이다. 그 상태는 SIGNUP_READY 가 false 로 온다.
-  let TURNSTILE_KEY = null;
   // 방금 가입한 사람과 다시 온 사람에게 다른 말을 하기 위해서만 쓴다. 자격증명이 아니다.
   let JUST_SIGNED_UP = false;
   // ⚠️ **돌아온 자리에서 이미 화면을 정했으면 게이트가 그 위를 덮지 않는다.**
@@ -664,7 +656,7 @@ if (typeof document !== "undefined") {
 
     const join = document.createElement("button");
     join.type = "button"; join.className = "btn-primary";
-    join.textContent = "가입하기";
+    join.textContent = "가입 준비 중";
     join.addEventListener("click", () => openSignup());
     foot.appendChild(join);
 
@@ -687,7 +679,7 @@ if (typeof document !== "undefined") {
     loginButtons(foot, "btn-primary");
     const back = document.createElement("button");
     back.type = "button"; back.className = "btn-ghost";
-    back.textContent = "처음 오셨나요? 가입하기";
+    back.textContent = "처음 오셨나요? 가입 준비 중";
     back.addEventListener("click", () => openSignup());
     foot.appendChild(back);
     peekButton(foot, intro, introWasOpen, box);
@@ -748,262 +740,33 @@ if (typeof document !== "undefined") {
     box.hidden = false;
   }
 
-  async function openSignup(notice) {
+  // ── 가입 화면 — 준비 중(2026-12-16 · 조각 ③ · 결정19-다) ──
+  // 옛 가입 문(약관 체크 · 사람 확인 · 가입 시작)은 닫혔다. 새 길(첫 쪽지 → 사람 확인 → 본인확인 →
+  // 약관 → 회원증)의 화면은 가입 4 ~ 8 이 다 생긴 뒤 한 조각에서 한 번에 짠다. 그동안 이 화면은
+  // **되지 않는 버튼을 그리지 않고** 할 수 있는 것(기존 계정 로그인 · 둘러보기)만 준다.
+  function openSignup(notice) {
     const { box, intro, introWasOpen } = gateBox();
     const foot = gateCard(box, "shhh! 시작하기");
-    box.hidden = false;
-
-    let noticeEl = null;
     if (notice) {
-      noticeEl = document.createElement("p");
-      noticeEl.className = "hint"; noticeEl.textContent = notice;
-      foot.appendChild(noticeEl);
+      const p = document.createElement("p");
+      p.className = "hint"; p.textContent = notice;
+      foot.appendChild(p);
     }
     const status = document.createElement("p");
     status.className = "hint";
-    status.textContent = "약관을 불러오고 있어요…";
+    status.textContent = buildStale() ? STALE_MSG
+      : "새 가입은 준비 중이에요. 로그인 없이도 사전과 연습은 그대로 쓸 수 있어요.";
     foot.appendChild(status);
-    peekButton(foot, intro, introWasOpen, box, "나중에 할게요");
-    policyLinks(foot);
-
-    // ⓪ **되지 않는 버튼을 그리지 않는다.** 서버가 「지금 가입은 못 받는다」고 이미 말했으면
-    //    약관을 받아 오지도 않고 여기서 끝낸다 — 체크박스를 다 채운 뒤 마지막 버튼에서
-    //    503 을 만나는 것이 사용자에게 가장 나쁜 순서다. 기존 사용자는 로그인이 되므로 길을 준다.
-    //    ⚠️ null(못 물어봄)은 여기서 막지 않는다 — 아래 제공자 목록이 "연결할 수 없어요"로 답한다.
-    // ⛔ **세대가 다르면 가입도 시작하지 않는다**(2026-08-26). 여기서 막지 않으면 옛 화면이
-    //    옛 정책 번들 해시로 `/signup/start` 를 부르고, 서버는 `policy_stale` 로 거절한다 —
-    //    사용자에게는 원인 없는 실패다. 원인을 말하고 앱을 다시 열게 한다.
-    if (buildStale()) {
-      status.textContent = STALE_MSG;
-      return;
-    }
-    if (SIGNUP_READY === false) {
-      status.textContent = "지금은 새로 가입할 수 없어요. 준비가 끝나면 열릴 거예요. "
-        + "로그인 없이도 사전과 연습은 그대로 쓸 수 있어요.";
+    if (!buildStale()) {
       const go = document.createElement("button");
       go.type = "button"; go.className = "btn-ghost";
       go.textContent = "이미 계정이 있어요 — 로그인";
       go.addEventListener("click", () => openLogin());
-      status.parentNode.insertBefore(go, status.nextSibling);
-      return;
+      foot.appendChild(go);
     }
-
-    // ① 서버가 말하는 현재 번들
-    const b = await apiPolicies();
-    if (!b.ok) return signupFailed(status, b.kind, notice);
-    // ② **우리가 실제로 렌더할 바이트**를 받아 직접 해시해 서버 값과 대조한다.
-    //    다르면 가입 버튼을 그리지 않는다 — 화면이 옛 문서를 보여주면서 서버가 새 해시를
-    //    기록하는 상태를 만들지 않는다.
-    const summary = await fetchPolicyDoc(b.docs.summary && b.docs.summary.path, b.docs.summary && b.docs.summary.hash);
-    const age14 = await fetchPolicyDoc(b.docs.age14 && b.docs.age14.path, b.docs.age14 && b.docs.age14.hash);
-    if (!summary.ok) return signupFailed(status, summary.kind, notice);
-    if (!age14.ok) return signupFailed(status, age14.kind, notice);
-
-    status.remove();
-    const form = document.createElement("div");
-    form.className = "signup";
-    foot.insertBefore(form, foot.firstChild);
-    // ⚠️ **왜 안내를 다시 옮기나.** 안내는 약관을 받기 전에 붙었는데, 그 뒤 약관 본문이
-    //    `foot.firstChild` 앞에 들어가면서 안내가 **화면 맨 아래로 밀려났다**(실측: 974자짜리
-    //    화면의 918번째 글자). 사용자는 「왜 이 화면이 떴는지」를 못 읽고 긴 약관부터 만난다.
-    if (noticeEl) foot.insertBefore(noticeEl, form);
-
-    const sum = document.createElement("pre");
-    sum.className = "signup-summary";
-    sum.textContent = summary.text;
-    form.appendChild(sum);
-
-    const docs = document.createElement("p");
-    docs.className = "hint";
-    const tLink = document.createElement("a");
-    tLink.href = b.docs.terms.path; tLink.target = "_blank"; tLink.rel = "noopener";
-    tLink.textContent = "이용약관 전문";
-    const pLink = document.createElement("a");
-    pLink.href = b.docs.privacy.path; pLink.target = "_blank"; pLink.rel = "noopener";
-    pLink.textContent = "개인정보처리방침 전문";
-    const dot = document.createElement("span"); dot.textContent = " · ";
-    docs.append(tLink, dot, pLink);
-    form.appendChild(docs);
-
-    // 체크박스는 **둘뿐이다.** 「개인정보 수집·이용 동의」를 만들지 않는다 —
-    // 처리 근거가 동의가 아니라 계약의 이행이라, 받지 않은 동의를 받은 척하면 기록이 거짓이 된다.
-    // 「전체 동의」 단일 체크박스도 두지 않는다.
-    const mk = (id, label) => {
-      const row = document.createElement("label");
-      row.className = "signup-check";
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.id = id;
-      const sp = document.createElement("span");
-      sp.textContent = label;
-      row.append(cb, sp);
-      form.appendChild(row);
-      return cb;
-    };
-    const cbTerms = mk("su-terms", "(필수) 이용약관에 동의합니다");
-    const cbAge = mk("su-age", "(필수) 만 14세 이상입니다");
-
-    const ageNote = document.createElement("pre");
-    ageNote.className = "signup-summary sm";
-    ageNote.textContent = age14.text;
-    form.appendChild(ageNote);
-
-    const why = document.createElement("p");
-    why.className = "hint";
-    why.textContent = "두 항목을 확인하셔야 가입할 수 있어요.";
-    form.appendChild(why);
-
-    const buttons = document.createElement("div");
-    buttons.className = "signup-providers";
-    form.appendChild(buttons);
-
-    const list = ["kakao", "naver", "google"].filter((k) => (PROVIDERS || []).includes(k));
-    if (!list.length) {
-      const p = document.createElement("p");
-      p.className = "hint";
-      // 서버에 못 물어봤을 때와 제공자가 없을 때를 가른다 — 사용자가 할 일이 다르다.
-      p.textContent = PROVIDERS === null
-        ? "지금은 서버에 연결할 수 없어 가입을 시작할 수 없어요. 연결된 뒤 다시 열어주세요. 사전과 연습은 그대로 쓸 수 있어요."
-        : "지금은 가입을 준비 중이에요. 로그인 없이도 사전과 연습은 그대로 쓸 수 있어요.";
-      buttons.appendChild(p);
-      return;
-    }
-    // 사람 확인 자리. **버튼 위**에 둔다 — 다 채우고 마지막에 막히는 순서를 만들지 않는다.
-    // ⚠️ 토큰은 **1회용**이다(공식 문서: 300초·재사용은 `timeout-or-duplicate`). 그래서
-    //    한 번 보낸 뒤에는 반드시 버리고 위젯을 다시 풀게 한다 — 안 그러면 사용자는 같은
-    //    토큰으로 계속 눌러 원인 없는 실패를 반복한다(실제로 그랬다).
-    const hv = { token: null };
-    const hvBox = document.createElement("div");
-    hvBox.className = "signup-human";
-    buttons.parentNode.insertBefore(hvBox, buttons);
-    const hvNote = document.createElement("p");
-    hvNote.className = "hint";
-    buttons.parentNode.insertBefore(hvNote, buttons);
-
-    const btns = list.map((k) => {
-      const el = document.createElement("button");
-      el.type = "button"; el.className = "btn-primary login-" + k;
-      el.textContent = NAMES[k] + "로 가입하기";
-      el.addEventListener("click", () => startSignup(k, el, why, b.pv, cbTerms, cbAge, hv));
-      buttons.appendChild(el);
-      return el;
-    });
-    const sync = () => {
-      const ok = cbTerms.checked && cbAge.checked && !!hv.token;
-      for (const el of btns) { el.disabled = !ok || SIGNUP_BUSY; }
-      why.textContent = ok ? "가입할 방법을 골라주세요."
-        : !cbTerms.checked || !cbAge.checked ? "두 항목을 확인하셔야 가입할 수 있어요."
-        : "사람 확인을 마쳐야 가입할 수 있어요.";
-    };
-    cbTerms.addEventListener("change", sync);
-    cbAge.addEventListener("change", sync);
-    // 보낸 토큰을 버리고 위젯을 처음 상태로 되돌린다. **화면이 아직 남아 있을 때만** 부른다
-    // (성공하면 제공자로 이동하므로 되돌릴 화면이 없다).
-    hv.spend = () => { hv.token = null; resetTurnstile(); sync(); };
-    sync();
-    // ⚠️ **위젯이 안 뜨면 그 사실을 말한다.** 조용히 두면 사용자는 체크를 다 하고도 버튼이
-    //    회색인 이유를 모른다 — 화면에 이유가 없으면 그건 고장이다.
-    renderTurnstile(hvBox, (tok) => { hv.token = tok || null; sync(); }).then((drawn) => {
-      hvNote.textContent = drawn
-        ? "가입 전에 사람 확인을 한 번 거쳐요."
-        : "사람 확인을 불러오지 못했어요. 연결을 확인하고 새로고침해 주세요.";
-    });
-  }
-
-  // 실패해도 **끝이 있는 화면**을 준다. 재시도 버튼이 없으면 사용자가 할 수 있는 일이 없다.
-  function signupFailed(status, kind, notice) {
-    status.textContent = kind === "timeout" || kind === "network"
-      ? "연결이 안 돼요. 인터넷을 확인하고 다시 시도해 주세요."
-      : kind === "hash_mismatch"
-        ? "앱이 옛 약관을 들고 있어요. 새로고침한 뒤 다시 시도해 주세요."
-        : kind === "no_crypto"
-          ? "이 환경에서는 약관을 확인할 수 없어 가입을 진행하지 않아요. https 주소로 열어주세요."
-          : "약관을 불러오지 못했어요. 잠시 뒤에 다시 시도해 주세요.";
-    const retry = document.createElement("button");
-    retry.type = "button"; retry.className = "btn-ghost";
-    retry.textContent = "다시 시도";
-    retry.addEventListener("click", () => openSignup(notice));
-    status.parentNode.insertBefore(retry, status.nextSibling);
-  }
-
-  // ── 사람 확인 위젯 (2026-08-22 · 사용자 결정 3) ─────────────────────────
-  // ⚠️ **외부 스크립트다.** `_headers` 의 CSP 에 `challenges.cloudflare.com` 을 script-src·
-  //    frame-src 로 열어 뒀다. 실패하면 **조용히 넘어가지 않는다** — 토큰 없이 가입을 시작하면
-  //    서버가 400 을 내고, 사용자는 이유를 모른 채 버튼만 다시 누른다.
-  // ⚠️ 가입 화면을 **열 때만** 부른다. 앱을 켜자마자 받으면 가입할 생각이 없는 사람에게도
-  //    외부 요청이 나간다(그 자체가 privacy.html 이 설명해야 할 사실이 된다).
-  let turnstileLoading = null;
-  function loadTurnstile() {
-    if (window.turnstile) return Promise.resolve(true);
-    if (turnstileLoading) return turnstileLoading;
-    turnstileLoading = new Promise((done) => {
-      const el = document.createElement("script");
-      el.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-      el.async = true;
-      el.addEventListener("load", () => done(!!window.turnstile));
-      el.addEventListener("error", () => { turnstileLoading = null; done(false); });
-      document.head.appendChild(el);
-    });
-    return turnstileLoading;
-  }
-
-  // 위젯 하나를 그리고 **토큰이 오면** onToken 을 부른다. 반환값은 「그렸나」다.
-  //
-  // ⚠️ **위젯 id 를 보관한다.** 없으면 `turnstile.reset()` 을 부를 수 없어, 한 번 쓴 토큰이
-  //    화면에 그대로 남는다 — 사용자는 같은 값을 계속 보내고 서버는 계속 거절한다.
-  // ⚠️ `action` 을 실어 보낸다. 서버가 그 값을 대조하므로(worker/index.js 의 TURNSTILE_ACTION),
-  //    다른 자리에 붙인 위젯의 토큰을 가입에 재사용하는 길이 닫힌다. **두 값은 같아야 한다.**
-  let HV_WIDGET = null;
-  const TURNSTILE_ACTION = "signup";
-  async function renderTurnstile(box, onToken) {
-    if (!TURNSTILE_KEY) return false;
-    if (!(await loadTurnstile())) return false;
-    try {
-      HV_WIDGET = window.turnstile.render(box, {
-        sitekey: TURNSTILE_KEY,
-        action: TURNSTILE_ACTION,
-        callback: (token) => onToken(token),
-        // 만료·오류는 **토큰을 지운다.** 남겨 두면 이미 쓴 토큰으로 다시 시도하게 되고
-        // 서버는 `timeout-or-duplicate` 로 거절한다 — 사용자에게는 원인 없는 실패로 보인다.
-        "expired-callback": () => onToken(null),
-        "error-callback": () => onToken(null),
-      });
-      return HV_WIDGET !== undefined && HV_WIDGET !== null;
-    } catch { HV_WIDGET = null; return false; }
-  }
-
-  // 위젯을 처음 상태로. 실패해도 삼킨다 — 되돌리기가 안 되는 것보다 화면이 멈추는 쪽이 나쁘다.
-  function resetTurnstile() {
-    if (HV_WIDGET === null || !window.turnstile || !window.turnstile.reset) return;
-    try { window.turnstile.reset(HV_WIDGET); } catch { /* 위젯이 이미 사라진 화면 */ }
-  }
-
-  async function startSignup(provider, btn, why, pv, cbTerms, cbAge, hv) {
-    if (SIGNUP_BUSY) return;                 // 두 번 눌러도 왕복이 둘로 갈라지지 않는다
-    SIGNUP_BUSY = true;
-    btn.disabled = true;
-    why.textContent = "가입을 시작하고 있어요…";
-    if (location.hash) localStorage.setItem(BACK_KEY, location.hash);
-    const r = await apiSignupStart(provider, {
-      terms: !!(cbTerms && cbTerms.checked), age14: !!(cbAge && cbAge.checked), pv,
-      turnstile: hv ? hv.token : null,
-    });
-    if (r.ok) { location.href = r.url; return; }
-    SIGNUP_BUSY = false;
-    // ⚠️ **보낸 토큰은 성공·실패와 무관하게 죽은 값이다.** 여기서 버리고 위젯을 다시 풀게
-    //    하지 않으면, 사용자가 같은 토큰으로 다시 눌러 `timeout-or-duplicate` 로 또 막힌다 —
-    //    화면에는 아무 이유도 안 보이는 무한 반복이 된다.
-    //    `hv.spend()` 안의 `sync()` 가 버튼을 다시 잠그므로 아래에서 되살리지 않는다.
-    if (hv && hv.spend) hv.spend(); else btn.disabled = false;
-    why.textContent = r.kind === "policy_stale"
-      ? "약관이 새로 바뀌었어요. 새로고침한 뒤 다시 시도해 주세요."
-      // 사람 확인은 **다시 풀어야** 한다. 토큰은 1회용이라 같은 값으로 다시 보내면 또 막힌다.
-      : r.kind === "human_check"
-        ? "사람 확인을 다시 해주세요."
-      : r.kind === "rate_limited"
-        ? "잠시 뒤에 다시 시도해 주세요."
-        : r.kind === "timeout" || r.kind === "network"
-          ? "연결이 안 돼요. 인터넷을 확인하고 다시 시도해 주세요."
-          : (r.message || "가입을 시작하지 못했어요. 다시 시도해 주세요.");
+    peekButton(foot, intro, introWasOpen, box, "나중에 할게요");
+    policyLinks(foot);
+    box.hidden = false;
   }
 
   // 담기를 막는 자리. 둘러보기 중이어도 사전·연습은 그대로 쓸 수 있다.
@@ -1081,9 +844,9 @@ if (typeof document !== "undefined") {
     //    다시 누르는 것이 아니라 가입 화면으로 가야 한다. 예전에는 이 갈래가 아예 없었다
     //    (로그인이 곧 가입이었으므로).
     const SIGNUP_BACK = {
-      signup_required: "아직 가입하지 않으셨어요. 여기서 가입하실 수 있어요.",
-      used: "이미 처리된 가입 요청이에요. 다시 시작해 주세요.",
-      stale: "약관이 새로 바뀌었어요. 새 약관을 확인하고 다시 가입해 주세요.",
+      signup_required: "아직 가입하지 않으셨어요.",
+      // 처음 오신 분이 첫 가입 쪽지를 받았다(조각 ③). 다음 단계 화면은 아직 없다.
+      signup: "가입 첫 단계를 받았어요. 다음 단계는 아직 준비 중이에요.",
     };
     if (SIGNUP_BACK[status]) {
       takeNonce();
@@ -1146,9 +909,8 @@ if (typeof document !== "undefined") {
         return false;
       }
       const BACK = {
-        signup_required: "아직 가입하지 않으셨어요. 여기서 가입하실 수 있어요.",
-        state_used: "이미 처리된 가입 요청이에요. 다시 시작해 주세요.",
-        policy_stale: "약관이 새로 바뀌었어요. 새 약관을 확인하고 다시 가입해 주세요.",
+        signup_required: "아직 가입하지 않으셨어요.",
+        signup_pending: "가입 첫 단계를 받았어요. 다음 단계는 아직 준비 중이에요.",
       };
       if (BACK[r.kind]) {
         GATE_TAKEN = true;
@@ -1211,8 +973,7 @@ if (typeof document !== "undefined") {
     // 어느 제공자가 실제로 설정돼 있나. **renderAll 보다 먼저** 물어야 버튼이 한 번에 맞게 그려진다.
     const h = await apiHealth();
     // 못 물어봤으면 null 로 남긴다 — loginButtons 가 그걸 보고 "연결 안 됨"이라 말한다.
-    if (h.ok) { PROVIDERS = h.providers; SIGNUP_READY = h.signupReady;
-                TURNSTILE_KEY = h.turnstileSiteKey; }
+    if (h.ok) PROVIDERS = h.providers;
     // ── 화면 세대와 서버 세대 대조(2026-08-26) ──
     // 못 물어봤으면 **판정하지 않는다**(`null` 유지) — 그 상태는 아래 `setAccountState("down")`
     // 이 이미 닫으므로, 여기서 `false` 로 적으면 「연결이 안 돼요」가 「새 버전이 필요해요」로

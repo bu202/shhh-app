@@ -339,11 +339,8 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   assert.notEqual(env.DB._db.prepare("SELECT suspended_at FROM users WHERE id = ?").get(other.uid).suspended_at,
     null, t("E4-e: ⛔ 바꿔치기로 남의 정지가 풀렸다"));
 
-  // -- f. ⛔ **가입 state 를 재개 티켓으로 쓸 수 없다**(AAD 도메인 분리).
-  const { makeSignupState } = await import("../worker/index.js");
-  const st = await makeSignupState(env, "kakao", { uid: A.uid, subject: A.sub });
-  assert.equal(await takeResumeTicket(env, st, Date.now()), null,
-    t("E4-f: ⛔ 가입 state 가 재개 티켓으로 통했다"));
+  // -- f. (지움 · 2026-12-16 조각 ③) 가입 state 와 재개 티켓의 AAD 분리 검사였다. 옛 가입 시작 창구와 함께
+  //    가입 state 를 만드는 함수가 사라져, 같은 열쇠(`SIGNUP_STATE_KEY`)로 봉인하는 것은 재개 티켓 하나만 남았다.
 
   // -- h. ⛔ **다른 오리진에서는 안 열린다.** AAD 에 `APP_ORIGIN` 이 들어 있다.
   //    2026-09-04 에 `APP_ORIGIN` 을 `shhh-app.pages.dev` → `withshhh.com` 으로 옮겼고, 그 순간

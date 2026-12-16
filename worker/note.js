@@ -202,11 +202,12 @@ export async function idvSubjectHash(env, di) {
 export const BIRTHDATE_V = "b1";
 // 열쇠 모양 판정은 이 함수 하나다 — 창구의 준비 검사가 **회사를 부르기 전에** 같은 판정을 쓴다.
 // 존재만 보고 길이를 잠글 때 처음 보면, 잘못 넣은 열쇠가 표식 · 회사 호출 뒤에야 500 으로 드러난다.
-export function birthdateKeyBytes(env) {
-  const raw = env.BIRTHDATE_KEY;
+// 32바이트 base64url 이 아니면 null — 생년월일 · 쪽지 · 제공자 열쇠가 같은 판정을 쓴다(조각 ③ 에서 하나로 모았다).
+const key32 = (raw) => {
   if (typeof raw !== "string" || !raw) return null;
   try { const b = unb64u(raw); return b.length === 32 ? b : null; } catch { return null; }
-}
+};
+export const birthdateKeyBytes = (env) => key32(env.BIRTHDATE_KEY);
 export async function sealBirthdate(env, ymd) {
   const bytes = birthdateKeyBytes(env);
   if (!bytes) throw new Error("BIRTHDATE_KEY must be 32 bytes of base64url");
@@ -230,4 +231,25 @@ export function age14Ok(ymd, now = Date.now()) {
   if (y * 10000 + m * 100 + d > ky * 10000 + km * 100 + kd) return null;   // 미래 날짜는 깨진 답
   const age = ky - y - (km * 100 + kd < m * 100 + d ? 1 : 0);
   return age >= 14;
+}
+
+// ── 가입 4 · 5 — 첫 쪽지 입구와 사람 확인 창구(계획서 §13 조각 ③ · 규칙 [R-SEAL-10] · [R-ST-1]) ──
+// 짝 열쇠 요약(결정15-가): 기기가 만든 원문의 SHA-256 을 base64url 로 — `guestHash` 와 같은 모양(43자).
+export const GUEST_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
+export const noteKeyOk = (env) => !!key32(env.SIGNUP_NOTE_KEY);
+export const providerKeyBytes = (env) => key32(env.PROVIDER_TOKEN_KEY);
+// 처음 오신 분에게 쪽지를 낼 수 있나 — 제공자 호출 **앞에서** 본다. 하나라도 아니면 지금처럼
+// 「아직 가입하지 않으셨어요」로 끝난다(로그인은 그대로 된다). 크기 상한은 하나다 — 가입 6 설정 칸을 같이 쓴다.
+export const gate4Open = (env) => posInt(GATE6.noteMax) && noteKeyOk(env) && !!providerKeyBytes(env);
+// 제공자 열쇠 잠금([R-SEAL-10] ① · [R-PROV-1]). 본관에는 적지 않는다 — 쪽지 안에만 실린다.
+export const PROVIDER_KEY_V = "k1";
+export async function sealProviderKey(env, provider, token) {
+  const bytes = providerKeyBytes(env);
+  if (!bytes) throw new Error("PROVIDER_TOKEN_KEY must be 32 bytes of base64url");
+  if (typeof token !== "string" || !token) throw new Error("no provider key to seal");
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt"]);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce,
+    additionalData: ENC.encode(`${PROVIDER_KEY_V}|provider-key|${provider}|${env.APP_ORIGIN}`) }, key, ENC.encode(token));
+  return `${PROVIDER_KEY_V}.${b64u(nonce)}.${b64u(ct)}`;
 }

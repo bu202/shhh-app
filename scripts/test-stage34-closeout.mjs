@@ -280,7 +280,7 @@ function spy(db) {
   // 버킷 전부를 익명으로 두드리는 대표 요청. `routeBuckets()` 를 전부 덮는지 아래에서 잰다.
   const SAMPLES = [
     ["login",   (ip) => new Request("https://api.test/cb/kakao?code=x&state=y", { headers: ip })],
-    ["signup",  (ip) => new Request("https://api.test/signup/start", { method: "POST",
+    ["signup",  (ip) => new Request("https://api.test/signup/human", { method: "POST",
                   headers: { ...ip, Origin: ORIGIN, "Content-Type": "application/json" }, body: "{}" })],
     ["read",    (ip) => new Request("https://api.test/book", { headers: ip })],
     ["write",   (ip) => new Request("https://api.test/book", { method: "PUT",

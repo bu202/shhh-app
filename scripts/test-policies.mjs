@@ -120,12 +120,19 @@ for (const f of readdirSync(DIR))
     assert.match(cur, re, t(`현재 방침 판에 ${why} 가 없다 — 실제 외부 요청이 설명되지 않는다`));
   // 코드가 실제로 그 주소를 부르는가. 문서만 고치고 코드가 다른 곳을 부르면 둘이 갈린다.
   const client = String(await R("js/auth.js")), server = String(await R("worker/index.js"));
-  assert.ok(client.includes("challenges.cloudflare.com"),
+  // (2026-12-16 · 조각 ③ · 결정19-다) 가입 화면이 「준비 중」인 동안 브라우저는 위젯을 **안 부른다** —
+  //   방침이 실제보다 하나 더 알리는 쪽이라 거짓은 아니다. 대신 둘 중 하나여야 한다: 부른다면 그
+  //   주소에서, 안 부른다면 화면이 준비 중이라고 말하고 있어야 한다. 가입 5 화면이 서면 앞 갈래로 돌아간다.
+  const loads = client.includes("challenges.cloudflare.com");
+  assert.ok(loads || client.includes("새 가입은 준비 중이에요"),
     t("js/auth.js 가 방침에 적힌 주소를 안 쓴다 — 문서와 코드가 갈렸다"));
+  assert.ok(!/turnstile\/v0\/api\.js/.test(client) || loads,
+    t("js/auth.js 가 방침에 없는 곳에서 사람 확인 위젯을 부른다"));
   assert.ok(server.includes("challenges.cloudflare.com"),
     t("worker/index.js 가 방침에 적힌 주소를 안 쓴다"));
   // **로그인 전용 경로에는 위젯이 없다.** 「가입 화면에서만」이라는 문장의 근거다.
-  assert.ok(/가입 화면을 \*\*열 때만\*\*/.test(client) || /가입 화면을 열 때만/.test(client),
+  //   (조각 ③) 위젯을 안 부르는 동안에는 매일 근거도 없다 — 부르는 코드가 돌아오면 이 주석도 같이 와야 한다.
+  assert.ok(!loads || /가입 화면을 \*\*열 때만\*\*/.test(client) || /가입 화면을 열 때만/.test(client),
     t("js/auth.js 에 「가입 화면을 열 때만」 근거 주석이 없다 — 방침의 범위 주장이 코드에 안 매여 있다"));
 }
 
@@ -180,13 +187,18 @@ for (const f of readdirSync(DIR))
   // ⚠️ **블록 주석(`/* */`)은 지우지 않는다.** 그 정규식은 소스의 정규식 리터럴 안 `/*` 에
   //    걸려 파일을 통째로 삼켰고, 그러면 호스트가 0개가 되어 **검사가 조용히 아무것도 안 잰다.**
   //    그래서 아래 「하나도 못 뽑았다」 단언을 함께 둔다 — 0개는 통과가 아니라 실패다.
-  const code = src
+  // (2026-12-16 · 조각 ③) 가입 화면이 위젯을 안 부르는 동안 배포 JS 의 외부 호스트는 **정말로 0개**다.
+  //   그래서 「0개면 실패」를 실제 코드에 걸지 않고, 끝에 붙인 **미끼 한 줄**이 뽑히는지로 잰다 —
+  //   정규식이 파일을 삼키면 미끼도 사라지니 같은 결함을 그대로 잡는다.
+  const CANARY = "canary.invalid";
+  const code = (src + `\nconst __canary = "https://${CANARY}/x";`)
     .replace(/^\s*\/\/.*$/gm, " ")               // 줄 전체 주석
     .replace(/([^:])\/\/.*$/gm, "$1");           // 꼬리 주석 (`https://` 의 // 는 앞이 `:` 라 남는다)
   const EXTERNAL_HOSTS = { "challenges.cloudflare.com": /challenges\.cloudflare\.com/,
                            "sldict.korean.go.kr": /sldict\.korean\.go\.kr/ };
-  const hosts = [...new Set([...code.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)].map((x) => x[1].toLowerCase()))];
-  assert.ok(hosts.length > 0,
+  const found = [...new Set([...code.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)].map((x) => x[1].toLowerCase()))];
+  const hosts = found.filter((h) => h !== CANARY);
+  assert.ok(found.includes(CANARY),
     t("배포 JS 에서 외부 호스트를 하나도 못 뽑았다 — 이 검사가 아무것도 재지 않는다"));
   for (const h of hosts) {
     assert.ok(EXTERNAL_HOSTS[h], t(`배포 JS 가 부르는 호스트 '${h}' 가 이 검사의 대조표에 없다 — 방침에 적었는지 아무도 안 본다`));
