@@ -106,6 +106,7 @@ const CLASSIFIED = {
   "worker/fence.js":         "D fence 통로 — 술어를 붙이는 곳 자신",
   "worker/policies.js":      "빌드 산출 상수 — DB 를 만지지 않는다",
   "worker/build-id.js":      "빌드 산출 상수 — DB 를 만지지 않는다",
+  "worker/note.js":          "A-1 온라인 workload(새 가입 길) — 부르는 쪽이 감싼 env 를 넘기고 문장마다 fence 를 단다",
 };
 
 // ── 예외: 사용자 데이터 표를 만지지만 fence 를 안 지나는 자리 ─────────────

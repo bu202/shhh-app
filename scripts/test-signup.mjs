@@ -1149,6 +1149,186 @@ function failOn(db, needle) {
     assert.ok(Number.isInteger(f.s) && typeof f.m === "string" && f.m, t(`PWA4-B1-i: ${k} 의 응답 정보가 없다`));
 }
 
+
+// ══ PWA4-N 봉인 쪽지와 「썼다」 표식 둘(계획서 §13 4-1 · 설계서 §14-0 · 검사 141 · 141c · 141p · 141q) ══
+// ⛔ 창구는 아직 없다 — 함수와 장부 문장만 잰다. 표식을 실제로 따는 자리는 관문 6 · 8 조각이다.
+{
+  const note = await import("../worker/note.js");
+  const { makeNote, openNote, noteComplete, guestHash, attemptHash, claimIdv, bumpNoteExpiry,
+          claimAccountStmt, ACCOUNT_CLAIM_GUARD, NOTE_MAX, NOTE_TTL, ATTEMPT_KEY_VERSION } = note;
+  const { FenceMismatch } = await import("../worker/fence.js");
+  const { syncFenceForTest } = await import("./_d1.mjs");
+  const { setMode } = await import("../worker/ops.js");
+  const { acquireLease } = await import("../worker/ledger.js");
+  const { withFence } = await import("../worker/fence.js");
+  const NOTE_KEY = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64url");
+  const CAP = 8192;
+  const env = makeEnv({ SIGNUP_NOTE_KEY: NOTE_KEY });
+  syncFenceForTest(env.DB, env.LEDGER);
+  const T0 = 1_800_000_000_000;
+  const G = "guest-secret-value";
+  const base = { a: "attempt-AAAA", g: await guestHash(G), pk: "PKCIPHER-xyz" };
+  const at6 = { d: "IDVSUMMARY-qq", dv: "mockidv-v1", age14: true, bd: "BDCIPHER-zz" };
+  const at7 = { pv: "PVHASH-77", ta: T0 - 5 };
+  const mk = (s, extra = {}, o = {}) => makeNote(env, "kakao", { s, ...base, ...(s >= 6 ? at6 : {}), ...(s >= 7 ? at7 : {}), ...extra },
+    { now: T0, noteMax: CAP, ...o });
+  const op = (text, expect, o = {}) => openNote(env, text, { provider: "kakao", expect, guest: G, now: T0 + 1, noteMax: CAP, ...o });
+
+  // N1. 크기 상한이 비어 있으면 만들지도 열지도 않는다.
+  assert.equal(NOTE_MAX, null, t("N1: 쪽지 크기 상한이 실측 전에 채워졌다"));
+  await assert.rejects(makeNote(env, "kakao", { s: 4, ...base }, { now: T0 }), /size cap/, t("N1: 상한 없이 쪽지를 만들었다"));
+  const n4 = await mk(4);
+  assert.equal(await openNote(env, n4, { provider: "kakao", expect: 4, guest: G, now: T0 + 1 }), null,
+    t("N1: 상한 없이 쪽지를 열었다"));
+
+  // N2. 정상 — 단계마다 그 단계의 쪽지만 열린다(141c · R-SEAL-4).
+  for (const s of [4, 5, 6, 7]) {
+    const x = await mk(s);
+    const p = await op(x, s);
+    assert.ok(p && p.s === s && p.a === base.a && p.p === "kakao" && p.exp === T0 + NOTE_TTL, t(`N2: 단계 ${s} 쪽지가 안 열렸다`));
+    for (const other of [4, 5, 6, 7].filter((v) => v !== s))
+      assert.equal(await op(x, other), null, t(`N2: 단계 ${s} 쪽지가 단계 ${other} 자리에서 열렸다`));
+  }
+
+  // N3. 그 단계에 있어야 할 값이 빠지면 만들지 않는다(조건 ⓐ · ⓖ).
+  for (const [s, drop] of [[4, "a"], [4, "g"], [4, "pk"], [6, "d"], [6, "dv"], [6, "bd"], [7, "pv"], [7, "ta"]]) {
+    await assert.rejects(mk(s, { [drop]: undefined }), /missing values/, t(`N3: 단계 ${s} 에서 ${drop} 없이 쪽지를 만들었다`));
+  }
+  await assert.rejects(mk(6, { age14: false }), /missing values/, t("N3: 만 14세 판정이 거짓인 쪽지를 만들었다"));
+  assert.equal(noteComplete({ s: 8 }), false, t("N3: 모르는 단계를 완전하다고 봤다"));
+
+  // N4. 손님 확인값(R-SEAL-5 · 조건 ⓓ) — 다르거나 없으면 null.
+  const n6 = await mk(6);
+  assert.equal(await op(n6, 6, { guest: "someone-else" }), null, t("N4: 다른 손님 확인값으로 열렸다"));
+  assert.equal(await op(n6, 6, { guest: "" }), null, t("N4: 손님 확인값 없이 열렸다"));
+  assert.equal(await op(n6, 6, { guest: base.g }), null, t("N4: 요약을 그대로 내도 열렸다 — 원문이 아니다"));
+
+  // N5. 만료(조건 ⓑ) · 머리 고치기.
+  assert.equal(await op(n6, 6, { now: T0 + NOTE_TTL }), null, t("N5: 만료 순간에 열렸다"));
+  assert.ok(await op(n6, 6, { now: T0 + NOTE_TTL - 1 }), t("N5: 만료 직전에 안 열렸다"));
+  const parts = n6.split(".");
+  assert.equal(await op([parts[0], String(T0 + NOTE_TTL + 60e3), parts[2], parts[3]].join("."), 6), null,
+    t("N5: 만료 머리를 늘린 쪽지가 열렸다"));
+  assert.equal(await op(["n2", ...parts.slice(1)].join("."), 6), null, t("N5: 판 머리를 바꾼 쪽지가 열렸다"));
+  assert.equal(await op(n6 + "x", 6), null, t("N5: 암호문을 고친 쪽지가 열렸다"));
+  for (const bad of ["n1.x", `n1.${parts[1]}.@@@.${parts[3]}`, `n1.${parts[1]}.${parts[2]}.${parts[3]}.extra`, "", null])
+    assert.equal(await op(bad, 6), null, t(`N5: 모양이 틀린 쪽지가 열렸거나 터졌다 ${String(bad).slice(0, 12)}`));
+
+  // N6. 결속(141q) — 제공자 · 앱 주소가 다르면 안 열린다 · 같은 값을 두 번 봉인하면 글자가 다르다.
+  assert.equal(await op(n6, 6, { provider: "naver" }), null, t("N6: 다른 제공자 자리에서 열렸다"));
+  const envOther = { ...env, APP_ORIGIN: "https://other.test" };
+  assert.equal(await openNote(envOther, n6, { provider: "kakao", expect: 6, guest: G, now: T0 + 1, noteMax: CAP }), null,
+    t("N6: 다른 앱 주소에서 열렸다"));
+  assert.notEqual(await mk(6), await mk(6), t("N6: 같은 값을 두 번 봉인했는데 글자가 같다"));
+  // nonce 자리만 따로 본다 — 쪽지 번호가 봉인마다 달라 글자 전체 비교로는 nonce 재사용이 안 보인다.
+  assert.notEqual((await mk(6)).split(".")[2], (await mk(6)).split(".")[2], t("N6: 두 봉인이 같은 nonce 를 썼다"));
+  // 열쇠를 가진 쪽만 만들 수 있는 쪽지로 결속 · 겉속 대조를 따로 잰다(속 값과 결속 중 하나만 남아도 막히는지).
+  const rawSeal = async (body, aadProvider, outerExp) => {
+    const k = await crypto.subtle.importKey("raw", Buffer.from(NOTE_KEY, "base64url"), { name: "AES-GCM" }, false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv,
+      additionalData: new TextEncoder().encode(`n1|note|${aadProvider}|${ORIGIN}|${outerExp}`) }, k, new TextEncoder().encode(JSON.stringify(body)));
+    return `n1.${outerExp}.${Buffer.from(iv).toString("base64url")}.${Buffer.from(ct).toString("base64url")}`;
+  };
+  const E = T0 + NOTE_TTL;
+  const good = { s: 6, ...base, ...at6, n: "nid", p: "kakao", exp: E };
+  assert.ok(await op(await rawSeal(good, "kakao", E), 6), t("N6: 손으로 봉인한 정상 쪽지가 안 열렸다 — 시험 도구가 틀렸다"));
+  assert.equal(await op(await rawSeal(good, "naver", E), 6), null, t("N6: 결속의 제공자가 다른데 열렸다"));
+  assert.equal(await op(await rawSeal({ ...good, exp: E + 60e3 }, "kakao", E), 6), null, t("N6: 속 만료가 겉과 다른데 열렸다"));
+  assert.equal(await op(await rawSeal({ ...good, p: "naver" }, "kakao", E), 6), null, t("N6: 속 제공자가 겉과 다른데 열렸다"));
+
+  // N7. 141p — 우리만 연다: 글자 · base64url 을 풀어도 담는 값이 0건 · 다른 열쇠로는 안 열린다.
+  const decoded = n6.split(".").map((x) => { try { return Buffer.from(x, "base64url").toString("latin1"); } catch { return ""; } }).join("|");
+  for (const v of [base.a, base.pk, at6.d, at6.dv, at6.bd, base.g])
+    assert.ok(!n6.includes(v) && !decoded.includes(v), t(`N7: 쪽지 글자에 담는 값 ${v} 가 보인다`));
+  for (const k of [KEY32, Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i)).toString("base64url")])
+    assert.equal(await openNote({ ...env, SIGNUP_NOTE_KEY: k }, n6, { provider: "kakao", expect: 6, guest: G, now: T0 + 1, noteMax: CAP }), null,
+      t("N7: 다른 열쇠로 열렸다"));
+  await assert.rejects(makeNote({ ...env, SIGNUP_NOTE_KEY: "short" }, "kakao", { s: 4, ...base }, { now: T0, noteMax: CAP }),
+    /32 bytes|base64/, t("N7: 32바이트가 아닌 열쇠로 봉인했다"));
+
+  // N8. 마지막 창구의 조건 ⓕ — 판이 다르면 안 열린다.
+  const n7 = await mk(7);
+  assert.ok(await op(n7, 7, { activeIdvVersion: "mockidv-v1" }), t("N8: 활성 판 쪽지가 안 열렸다"));
+  assert.equal(await op(n7, 7, { activeIdvVersion: "mockidv-v2" }), null, t("N8: 옛 판 쪽지가 열렸다"));
+
+  // N9. 크기 상한을 넘으면 만들지 않는다.
+  await assert.rejects(mk(4, {}, { noteMax: 100 }), /too long/, t("N9: 상한을 넘는 쪽지를 만들었다"));
+  assert.equal(await op(n6, 6, { noteMax: n6.length - 1 }), null, t("N9: 상한을 넘는 쪽지를 열었다"));
+
+  // N10. 가입 시도 번호의 요약 — 다른 함수 · 「attempt|」 머리말 · 같은 열쇠 판.
+  const h1 = await attemptHash(env, "attempt-AAAA");
+  assert.equal(h1, await attemptHash(env, "attempt-AAAA"), t("N10: 같은 번호의 요약이 다르다"));
+  assert.notEqual(h1, await attemptHash(env, "attempt-BBBB"), t("N10: 다른 번호의 요약이 같다"));
+  assert.notEqual(h1, await stateTombstone(env, "attempt-AAAA"), t("N10: 머리말 없이 지금 표식 요약과 같다"));
+  assert.equal(ATTEMPT_KEY_VERSION, 1, t("N10: 판 번호가 표식 열쇠 판과 다르다"));
+  await assert.rejects(attemptHash({ ...env, TOMBSTONE_KEY: "" }, "x"), /not configured/, t("N10: 열쇠 없이 요약했다"));
+
+  // N11. 표식 ⓐ — 쪽지가 살아 있을 때만 · 한 번만 · 동시에 둘이면 하나.
+  const req = (fn) => asRequest(env, fn);
+  const row = (h) => env.DB._db.prepare("SELECT * FROM consumed_signup_states WHERE state_hash = ?").get(h);
+  const hA = await attemptHash(env, "N11-a");
+  assert.equal(await req((fe) => claimIdv(fe, { hash: hA, noteExp: T0, lastExp: T0 + NOTE_TTL, now: T0 })), false,
+    t("N11: 만료 순간의 쪽지로 표식을 땄다"));
+  assert.equal(row(hA), undefined, t("N11: 만료 쪽지가 행을 남겼다"));
+  assert.equal(await req((fe) => claimIdv(fe, { hash: hA, noteExp: T0 + 5, lastExp: T0 + NOTE_TTL, now: T0 })), true,
+    t("N11: 살아 있는 쪽지로 표식을 못 땄다"));
+  const r = row(hA);
+  assert.deepEqual([r.kind, Number(r.key_version), r.idv_claimed_at, r.account_claimed_at, r.last_message_expires_at, r.expires_at],
+    ["signup", 1, T0, null, T0 + NOTE_TTL, T0 + NOTE_TTL], t("N11: 표식 행 모양 " + JSON.stringify(r)));
+  assert.equal(await req((fe) => claimIdv(fe, { hash: hA, noteExp: T0 + 5, lastExp: T0 + NOTE_TTL, now: T0 })), false,
+    t("N11: 같은 가입 시도로 표식을 두 번 땄다"));
+  // 부르는 쪽이 지금 쪽지보다 짧은 만료를 줘도 행은 지금 쪽지만큼은 산다.
+  const hS = await attemptHash(env, "N11-short");
+  assert.equal(await req((fe) => claimIdv(fe, { hash: hS, noteExp: T0 + 500, lastExp: T0 + 1, now: T0 })), true, t("N11: 짧은 만료로 못 땄다"));
+  assert.deepEqual([row(hS).last_message_expires_at, row(hS).expires_at], [T0 + 500, T0 + 500], t("N11: 표식 행이 지금 쪽지보다 먼저 만료된다"));
+  await assert.rejects(req((fe) => claimIdv(fe, { hash: hS, noteExp: T0 + 5, lastExp: undefined, now: T0 })), /integers/, t("N11: 만료 없이 표식 문장을 보냈다"));
+  const hB = await attemptHash(env, "N11-b");
+  const both = await Promise.all([1, 2].map(() => req((fe) => claimIdv(fe, { hash: hB, noteExp: T0 + 5, lastExp: T0 + 9, now: T0 }))));
+  assert.deepEqual(both.filter(Boolean).length, 1, t("N11: 동시에 둘이 다 표식을 땄거나 둘 다 못 땄다"));
+
+  // N12. 만료 올리기 — 위로만 · 두 칸 함께 · 행이 없으면 안 만든다.
+  await req((fe) => bumpNoteExpiry(fe, { hash: hA, exp: T0 + 1 }));
+  assert.deepEqual([row(hA).last_message_expires_at, row(hA).expires_at], [T0 + NOTE_TTL, T0 + NOTE_TTL], t("N12: 만료를 내렸다"));
+  await req((fe) => bumpNoteExpiry(fe, { hash: hA, exp: T0 + 2 * NOTE_TTL }));
+  assert.deepEqual([row(hA).last_message_expires_at, row(hA).expires_at], [T0 + 2 * NOTE_TTL, T0 + 2 * NOTE_TTL], t("N12: 만료를 안 올렸다"));
+  const hNone = await attemptHash(env, "N12-none");
+  await req((fe) => bumpNoteExpiry(fe, { hash: hNone, exp: T0 + 1 }));
+  assert.equal(row(hNone), undefined, t("N12: 표식 앞의 가입 시도를 장부에 적었다"));
+
+  // N13. 표식 ⓑ — ⓐ 가 있어야 · 쪽지가 살아 있어야 · 고유값 하나만 이기고 뒤 문장은 이긴 쪽만.
+  env.DB._db.exec("CREATE TABLE IF NOT EXISTS probe_n13 (who TEXT)");
+  const finish = (fe, h, nonce, noteExp, now = T0) => fe.DB.batch([
+    claimAccountStmt(fe, { hash: h, nonce, noteExp, now }),
+    fe.DB.prepare(`INSERT INTO probe_n13 (who) SELECT ? WHERE ${ACCOUNT_CLAIM_GUARD} AND {FENCE}`).bind(nonce, h, nonce),
+  ]);
+  const probes = () => env.DB._db.prepare("SELECT who FROM probe_n13 ORDER BY who").all().map((x) => x.who);
+  await req((fe) => finish(fe, hNone, "nz", T0 + 5));
+  assert.deepEqual(probes(), [], t("N13: 표식 ⓐ 없이 계정 묶음이 지났다"));
+  // ⓐ 없이 생긴 가입 행(지금 코드로는 안 생긴다)에도 조용히 0행 — 장부 제약 오류로 터지지 않는다.
+  const hRaw = await attemptHash(env, "N13-raw");
+  env.DB._db.prepare("INSERT INTO consumed_signup_states (state_hash, kind, key_version, expires_at) VALUES (?, 'signup', 1, ?)").run(hRaw, T0 + 9);
+  await req((fe) => finish(fe, hRaw, "nr", T0 + 5));
+  assert.deepEqual([probes(), row(hRaw).account_claimed_at], [[], null], t("N13: 표식 ⓐ 없는 가입 행으로 계정 묶음이 지났다"));
+  await req((fe) => finish(fe, hB, "late", T0));
+  assert.deepEqual(probes(), [], t("N13: 만료 순간의 쪽지로 계정 묶음이 지났다"));
+  await Promise.all(["n1", "n2"].map((nc) => req((fe) => finish(fe, hB, nc, T0 + 5))));
+  const won = probes();
+  assert.equal(won.length, 1, t("N13: 동시에 둘이 계정 묶음을 지났거나 둘 다 못 지났다 " + JSON.stringify(won)));
+  assert.equal(row(hB).account_claim_nonce, won[0], t("N13: 이긴 고유값과 장부의 고유값이 다르다"));
+  await req((fe) => finish(fe, hB, "n3", T0 + 5));
+  assert.equal(probes().length, 1, t("N13: 계정 묶음이 두 번 지났다"));
+
+  // N14. 문장은 울타리를 지난다 — 감싸지 않은 장부로는 죽고, 옛 세대로는 0행 + 불일치.
+  await assert.rejects(claimIdv(env, { hash: await attemptHash(env, "N14"), noteExp: T0 + 5, lastExp: T0 + 9, now: T0 }),
+    t("N14: 울타리 없이 표식 문장이 돌았다"));
+  const stale = await acquireLease(env);
+  await setMode(env, "maintenance");
+  await assert.rejects(claimIdv(withFence(env, stale), { hash: await attemptHash(env, "N14b"), noteExp: T0 + 5, lastExp: T0 + 9, now: T0 }),
+    (e) => e instanceof FenceMismatch, t("N14: 옛 세대로 표식을 땄다"));
+  assert.equal(row(await attemptHash(env, "N14b")), undefined, t("N14: 옛 세대가 행을 남겼다"));
+}
+
 console.log(`test-signup: ${n}개 통과 — 가입 state AEAD(nonce·AAD·키 길이·키 분리) · `
   + `필수 항목 fail-closed · 정책 기록 ${REQUIRED_POLICY_EVENTS}종 원자성 · CHECK 강제 · `
   + `소비 표식(순차·동시·재소비) · 로그인 경로가 계정을 안 만듦 · 만료 정리 · 로그 0건 · `
@@ -1156,4 +1336,5 @@ console.log(`test-signup: ${n}개 통과 — 가입 state AEAD(nonce·AAD·키 �
   + `T73 부분 시크릿(화면·시작·콜백·로그인에서 행 0건) · T74 action·hostname 대조 · `
   + `T77 제공자별 시크릿 쌍(9경우 · 카카오 선택 정책 유지 · 외부 호출 0) · `
   + `T91 데이터 최소화(scope 허용목록 · users 칸 고정 · 살찐 응답의 PII 가 두 DB 어디에도 0건) · `
-  + `PWA4-B1 로그인 완료 심사관의 결과 계약(빠진 칸 · 더한 칸 · 응답 금지 · 차이 표 · 설계 행 수)`);
+  + `PWA4-B1 로그인 완료 심사관의 결과 계약(빠진 칸 · 더한 칸 · 응답 금지 · 차이 표 · 설계 행 수) · `
+  + `PWA4-N 봉인 쪽지(크기 상한 · 단계 · 빠진 값 · 손님 확인값 · 만료 · 결속 · 우리만 연다 · 활성 판)와 표식 ⓐ ⓑ(살아 있을 때만 · 한 번만 · 동시 하나 · 울타리)`);

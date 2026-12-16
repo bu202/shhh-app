@@ -36,6 +36,8 @@ npx wrangler pages secret put KAKAO_ID --project-name shhh-app
 #  SIGNUP_STATE_KEY — 가입 state **암호화**(AES-256-GCM). base64 로 디코딩해 **정확히 32바이트**.
 #                     아니면 가입이 fail-closed 다(짧은 키를 조용히 늘려 쓰지 않는다).
 #  TOMBSTONE_KEY    — 가입 state 1회 소비 표식 HMAC. 없으면 가입 503.
+#  SIGNUP_NOTE_KEY  — 새 가입 길(가입 4~8)의 봉인 쪽지 전용 AES-GCM 키 · 정확히 32바이트.
+#                     ⚠️ 아직 어느 창구도 쓰지 않는다(PWA-4 묶음 4-1) — 등록하지 않았다.
 #  DELETION_KEY     — 삭제 표식 HMAC. 없으면 계정 삭제 503.
 #  READY_KEY        — /api/ready 진단용 운영자 키(`X-Ready-Key` 헤더). 없으면 진단을 아무도
 #                     못 본다 — 키 없는 호출은 두 DB 를 만지지 않고 503 이다(위협 56).

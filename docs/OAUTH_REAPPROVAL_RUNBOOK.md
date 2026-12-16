@@ -94,6 +94,7 @@
 | `SESSION_ENVELOPE_KEY` | 시크릿 | 세션 서명. 없으면 **쓸 수 없는 계정**이 만들어진다 |
 | `SIGNUP_STATE_KEY` | 시크릿 | 가입 state AEAD |
 | `TOMBSTONE_KEY` | 시크릿 | 가입 state 소비 표식 |
+| `SIGNUP_NOTE_KEY` | 시크릿 | 새 가입 길(가입 4~8)의 봉인 쪽지 전용 암호화 키(32바이트 base64url · 결정13-다). ⚠️ **아직 어느 창구도 쓰지 않는다**(PWA-4 묶음 4-1) — 등록하지 않았다 |
 | `DELETION_KEY` | 시크릿 | 삭제 표식. 없으면 **지울 수 없는 계정**이 된다 |
 | `TURNSTILE_SECRET` | 시크릿 | 서버가 Turnstile 토큰을 검증할 때 |
 | `READY_KEY` | 시크릿 | `/api/ready` 진단을 여는 운영자 키 |

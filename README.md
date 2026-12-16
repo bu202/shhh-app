@@ -86,6 +86,7 @@ npx wrangler pages deploy --project-name shhh-app --branch main
 | `RL_KEY` | 시크릿 | 레이트리밋이 **세지 않는다** → `/api/ready` 503 |
 | `SIGNUP_STATE_KEY` (32바이트 base64url) | 시크릿 | 회원가입 503 |
 | `TOMBSTONE_KEY` | 시크릿 | 회원가입 503 |
+| `SIGNUP_NOTE_KEY` (32바이트 base64url) | 시크릿 | 새 가입 길(가입 4~8)의 봉인 쪽지 전용 암호화 키(32바이트 base64url · 결정13-다). ⚠️ **아직 어느 창구도 쓰지 않는다**(PWA-4 묶음 4-1) — 등록하지 않았다 |
 | `DELETION_KEY` | 시크릿 | 계정 삭제 503 |
 | **`READY_KEY`** | 시크릿 | `/api/ready` 의 **진단을 아무도 못 본다**. 키 없는 호출은 두 DB 를 만지지 않고 503 이다(설계서 위협 56) |
 | **`SESSION_ENVELOPE_KEY`** | 시크릿 | 세션 쿠키 서명을 만들 수도 확인할 수도 없다 → **계정 라우트 전부 503**. 바꾸면 **모든 세션이 로그아웃**된다(설계서 결정 4) |
