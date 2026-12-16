@@ -480,7 +480,7 @@ npm test
 npm audit
 ```
 
-- `npm test`가 빌드와 `dist/` 공개 파일 검사까지 수행한다. **37개 스위트**다(2026-12-16 · 가입 6 창구의 `test-signup-idv` · 가입 4 · 5 의 `test-signup-gate45` 가 더해졌다).
+- `npm test`가 빌드와 `dist/` 공개 파일 검사까지 수행한다. **38개 스위트**다(2026-12-16 · 가입 6 창구의 `test-signup-idv` · 가입 4 · 5 의 `test-signup-gate45` · 가입 7 · 8 의 `test-signup-gate78` 이 더해졌다).
 - **`scripts/test-actor-fence.mjs` 는 경합을 잰다.** 인증과 데이터 SQL 사이에 결정적 배리어를
   넣고 그 틈에 정지·로그아웃·탈퇴를 완주시킨다 — 「빠르니까 안 겹친다」로는 아무것도 증명되지 않는다.
 - **`scripts/test-compat.mjs` 는 서버가 강제하는 클라이언트 호환성 계약만 본다.**

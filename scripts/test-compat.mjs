@@ -392,6 +392,10 @@ const ledgerWrites = (env) =>
     '400|"사람 확인이 필요해요. 다시 시도해 주세요"|error,humanCheck']) add(k);
   // Codex 검토(2026-12-16): 사람 확인 창구가 쪽지의 제공자 설정을 회사 호출 전에 다시 본다 — 같은 문장의 자리 하나.
   add('503|"회원가입이 아직 준비되지 않았어요"|error');
+  // 조각 ④ 커밋 1(결정25-가): 가입 7 약관 창구가 낸 답 자리. 문장 · 숫자 · 칸은 옛 답 그대로다.
+  for (const k of ['403|"허용되지 않은 요청이에요"|error', '503|"회원가입이 아직 준비되지 않았어요"|error',
+    '503|"회원가입이 아직 준비되지 않았어요"|error', '409|"이미 처리된 가입 요청이에요. 다시 시작해 주세요"|error',
+    '400|"필수 항목을 확인해 주세요"|error,needed', '409|"약관이 새로 바뀌었어요. 다시 가입해 주세요"|error']) add(k);
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

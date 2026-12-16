@@ -1694,6 +1694,7 @@ const ROUTES = [
   [/^\/signup\/human$/, ["POST"], false, "signup", false, "header"],
   // 가입 6 — 본인확인 창구(조각 ② · 결정16-다: 가입 5 ~ 8 이 가입 칸 하나를 분당 40 으로 같이 쓴다). 세션이 없다.
   [/^\/signup\/idv$/, ["POST"], true, "signup", false, "header"],
+  [/^\/signup\/terms$/, ["POST"], false, "signup", false, "header"],
   [new RegExp(`^/(?:cb|exchange)/(?:${PROVIDER_RE})$`), ["GET"], true, "login", false, "state"],
   [/^\/session$/, ["DELETE"], true, "write", true, "header"],
   [/^\/book$/, ["GET"], true, "read", true, "header"],
@@ -2356,6 +2357,41 @@ async function route(req, env, rc) {
       const next = await makeNote(env, provider, {
         s: 6, a: note.a, g: note.g, pk: note.pk,
         d, dv: IDV_KEY_VERSION, age14: true, bd: await sealBirthdate(env, ans.birthdate),
+      }, { now, noteMax: GATE6.noteMax });
+      const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
+      r.headers.append("Set-Cookie", setSignupCookie(next));
+      return r;
+    }
+
+    // ── 0-5. 가입 7 — 약관 · 나이 확인 창구(계획서 §13 조각 ④ · 결정25-가 · 설계 가입 단계표 7 행) ──
+    // 비유: 신분증 창구(6)를 지난 번호표를 든 손님에게서 약관 서명을 받고, 서명한 판과 시각을 적은
+    // 다음 번호표(단계 7)로 바꿔 준다. 나이를 세는 일은 6 에서 끝났다 — 여기서는 쪽지의 판정이 참인 것만
+    // 본다(단계 6 쪽지는 판정이 참일 때만 열린다). 생년월일 암호문은 풀지 않고 그대로 옮긴다.
+    // ⛔ 바깥을 부르지 않고 장부를 만지지 않는다. 실패 · 거절 답은 가입 쿠키를 건드리지 않는다([R-SEAL-10] ②).
+    if (path === "/signup/terms") {
+      const o = req.headers.get("Origin");
+      if (!o || !allowed(env, o)) return json(env, req, { error: "허용되지 않은 요청이에요" }, 403);
+      if (!signupPossible(env) || !(Number.isSafeInteger(GATE6.noteMax) && GATE6.noteMax > 0) || !noteKeyOk(env))
+        return json(env, req, { error: "회원가입이 아직 준비되지 않았어요" }, 503);
+      const body = await readBody(req);
+      const provider = body && typeof body.provider === "string" ? body.provider : "";
+      if (isProvider(provider) && !providerPossible(env, provider))
+        return json(env, req, { error: "회원가입이 아직 준비되지 않았어요" }, 503);
+      const now = Date.now();
+      // 쪽지 검사가 입력 검사보다 앞이다 — 쪽지 없는 요청에는 약관 판 번호도 알려 주지 않는다.
+      const note = isProvider(provider) ? await openNote(env, readCookie(req, SIGNUP_COOKIE), {
+        provider, expect: 6, guest: req.headers.get("X-Shh-Guest") || "", now, noteMax: GATE6.noteMax,
+      }) : null;
+      if (!note) return json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요" }, 409);
+      // 손님의 진술은 정확히 「예」여야 한다 — 「값이 있으면 통과」면 0 · "y" 가 지나간다.
+      if (body.terms !== true || body.age14 !== true)
+        return json(env, req, { error: "필수 항목을 확인해 주세요", needed: ["terms", "age14"] }, 400);
+      // 손님이 본 판이 지금 판이 아니면 기록하지 않는다 — 옛 판에 서명한 것을 새 판으로 적지 않는다.
+      if (body.pv !== POLICY_BUNDLE.pv)
+        return json(env, req, { error: "약관이 새로 바뀌었어요. 다시 가입해 주세요" }, 409);
+      const next = await makeNote(env, provider, {
+        s: 7, a: note.a, g: note.g, pk: note.pk, d: note.d, dv: note.dv, age14: note.age14, bd: note.bd,
+        pv: POLICY_BUNDLE.pv, ta: now,
       }, { now, noteMax: GATE6.noteMax });
       const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
       r.headers.append("Set-Cookie", setSignupCookie(next));
