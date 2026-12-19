@@ -27,11 +27,12 @@ export const STAGES = [4, 5, 6, 7];
 
 // 단계마다 쪽지에 반드시 있어야 하는 값(§14-0 「담는 값」 · 「관문이 얻은 값」 · 조건 ⓐ ⓖ).
 // a 가입 시도 번호 · n 쪽지 번호 · g 손님 확인값 요약 · pk 처음 오신 분의 제공자 열쇠 암호문 ·
+// u 그 문(제공자)의 회원번호 — 마지막 창구가 회원 행에 적는 원본(결정27-가 · [R-SEAL-2]) ·
 // d / dv 구분값 요약과 그 판 · age14 본인확인 창구가 센 만 14세 판정 · bd 잠근 생년월일 ·
 // pv / ta 약관 · 나이 확인의 결과(약관 묶음 판)와 그 시각.
 const STR = (v) => typeof v === "string" && v.length > 0;
 const NEED = {
-  4: { a: STR, n: STR, g: STR, pk: STR },
+  4: { a: STR, n: STR, g: STR, pk: STR, u: STR },
   6: { d: STR, dv: STR, age14: (v) => v === true, bd: STR },
   7: { pv: STR, ta: (v) => Number.isSafeInteger(v) && v > 0 },
 };

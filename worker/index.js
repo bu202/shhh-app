@@ -34,7 +34,7 @@ import { BUILD_ID } from "./build-id.js";
 import {
   TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash,
   claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
-  GUEST_HASH_RE, gate4Open, noteKeyOk, sealProviderKey,
+  GUEST_HASH_RE, gate4Open, noteKeyOk, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
 } from "./note.js";
 import {
   deletionMark, DELETION_KEY_VERSION, readMode, ledgerAnswers, drainState,
@@ -766,6 +766,7 @@ const clearTxn = () => `${TXN}=; ${ATTRS}; Max-Age=0`;
 // 이름은 세션(`shh_s`) · 거래(`shh_t`) · 재개(`shh_rz`) 쿠키와 겹치지 않는다.
 const SIGNUP_COOKIE = "shh_g";
 const setSignupCookie = (note) => `${SIGNUP_COOKIE}=${note}; ${ATTRS}; Max-Age=${NOTE_TTL / 1000}`;
+const clearSignupCookie = () => `${SIGNUP_COOKIE}=; ${ATTRS}; Max-Age=0`;
 // 앱 손님이 첫 가입 쪽지를 받는 복귀 조각의 칸 이름([R-SEAL-10] ② · 설계가 이 단계에 맡긴 이름 · 결정18-가):
 //   `/api/app/return#sg=<쪽지>` — 인수증 칸(`#rc=` · 설계서 §4-4)과 겹치지 않는다. ⛔ **이름만 정했다** —
 //   앱 손님이 쪽지를 받고 내고 돌려받는 길은 앱 화면 단계에서 연다. 그때까지 이 이름을 쓰는 코드는 없다.
@@ -1695,6 +1696,7 @@ const ROUTES = [
   // 가입 6 — 본인확인 창구(조각 ② · 결정16-다: 가입 5 ~ 8 이 가입 칸 하나를 분당 40 으로 같이 쓴다). 세션이 없다.
   [/^\/signup\/idv$/, ["POST"], true, "signup", false, "header"],
   [/^\/signup\/terms$/, ["POST"], false, "signup", false, "header"],
+  [/^\/signup\/finish$/, ["POST"], true, "signup", false, "header"],
   [new RegExp(`^/(?:cb|exchange)/(?:${PROVIDER_RE})$`), ["GET"], true, "login", false, "state"],
   [/^\/session$/, ["DELETE"], true, "write", true, "header"],
   [/^\/book$/, ["GET"], true, "read", true, "header"],
@@ -2142,7 +2144,7 @@ async function finishAuth(env, req, url, name) {
     try {
       nextSeal = await makeNote(env, name, {
         s: 4, a: b64u(crypto.getRandomValues(new Uint8Array(16))), g: st.g,
-        pk: await sealProviderKey(env, name, who.token),
+        pk: await sealProviderKey(env, name, who.token), u: who.subject,
       }, { noteMax: GATE6.noteMax });
     } catch {
       // 상한을 넘었거나 잠글 열쇠가 없다 — 열쇠를 빼거나 자른 쪽지를 내지 않는다([R-SEAL-10] ④).
@@ -2297,7 +2299,7 @@ async function route(req, env, rc) {
       if (!note) return json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요" }, 409);
       if (!(await turnstileOk(env, req, body.turnstile)))
         return json(env, req, { error: "사람 확인이 필요해요. 다시 시도해 주세요", humanCheck: true }, 400);
-      const next = await makeNote(env, provider, { s: 5, a: note.a, g: note.g, pk: note.pk },
+      const next = await makeNote(env, provider, { s: 5, a: note.a, g: note.g, pk: note.pk, u: note.u },
                                   { now, noteMax: GATE6.noteMax });
       const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
       r.headers.append("Set-Cookie", setSignupCookie(next));
@@ -2355,7 +2357,7 @@ async function route(req, env, rc) {
         return json(env, req, { error: "이미 가입돼 있어요. 로그인해 주세요" }, 409);
       if (!ok14) return json(env, req, { error: "만 14세 미만은 가입하실 수 없어요" }, 403);
       const next = await makeNote(env, provider, {
-        s: 6, a: note.a, g: note.g, pk: note.pk,
+        s: 6, a: note.a, g: note.g, pk: note.pk, u: note.u,
         d, dv: IDV_KEY_VERSION, age14: true, bd: await sealBirthdate(env, ans.birthdate),
       }, { now, noteMax: GATE6.noteMax });
       const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
@@ -2390,11 +2392,87 @@ async function route(req, env, rc) {
       if (body.pv !== POLICY_BUNDLE.pv)
         return json(env, req, { error: "약관이 새로 바뀌었어요. 다시 가입해 주세요" }, 409);
       const next = await makeNote(env, provider, {
-        s: 7, a: note.a, g: note.g, pk: note.pk, d: note.d, dv: note.dv, age14: note.age14, bd: note.bd,
+        s: 7, a: note.a, g: note.g, pk: note.pk, u: note.u, d: note.d, dv: note.dv, age14: note.age14, bd: note.bd,
         pv: POLICY_BUNDLE.pv, ta: now,
       }, { now, noteMax: GATE6.noteMax });
       const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
       r.headers.append("Set-Cookie", setSignupCookie(next));
+      return r;
+    }
+
+    // ── 0-6. 가입 8 — 회원증 창구(계획서 §13 조각 ④ · 결정24-가 · 26-가 · 27-가 · 설계 가입 단계표 8 행) ──
+    // 비유: 마지막 창구는 봉인된 번호표만 보고 회원 장부의 여러 칸을 **한 번에** 적고 출입증을 내준다.
+    // 장부에 적는 값은 전부 쪽지 안의 것이다([R-SEAL-2]) — 맡긴 열쇠와 생년월일 암호문은 풀지 않고 옮긴다
+    // ([R-SEAL-10] ③). 표식 ⓑ · 계정 · 정책 기록 · 출입증(세션)이 한 묶음이라, 표식을 딴 요청만 나머지를 적는다
+    // ([R-SEAL-8]). 쪽지 조건이 어긋나면 한 답으로 거절하고 가입 쿠키를 지운다([R-ST-6] · [R-SEAL-10] ②).
+    if (path === "/signup/finish") {
+      const o = req.headers.get("Origin");
+      if (!o || !allowed(env, o)) return json(env, req, { error: "허용되지 않은 요청이에요" }, 403);
+      if (!noteKeyOk(env) || !signupPossible(env) || !(Number.isSafeInteger(GATE6.noteMax) && GATE6.noteMax > 0))
+        return json(env, req, { error: "회원가입이 아직 준비되지 않았어요" }, 503);
+      const body = await readBody(req);
+      const provider = body && typeof body.provider === "string" ? body.provider : "";
+      if (isProvider(provider) && !providerPossible(env, provider))
+        return json(env, req, { error: "회원가입이 아직 준비되지 않았어요" }, 503);
+      const now = Date.now();
+      const refused = () => {
+        const r = json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요" }, 409);
+        r.headers.append("Set-Cookie", clearSignupCookie());
+        return r;
+      };
+      // 조건 ⓐ ⓑ ⓓ ⓔ ⓕ ⓖ 는 쪽지 열기가 본다 · ⓒ(표식 ⓑ)는 아래 묶음의 첫 문장이 본다.
+      const note = isProvider(provider) ? await openNote(env, readCookie(req, SIGNUP_COOKIE), {
+        provider, expect: 7, guest: req.headers.get("X-Shh-Guest") || "", now, noteMax: GATE6.noteMax,
+        activeIdvVersion: IDV_KEY_VERSION,
+      }) : null;
+      if (!note) return refused();
+      // 7 과 8 사이에 약관이 바뀌었으면 기록하지 않는다 — 정책 기록은 손님이 서명한 판이어야 한다(141t · 결정25-가).
+      // 마지막 창구 조건(ⓐ~ⓖ)의 거절이 아니라서 가입 쿠키는 건드리지 않는다.
+      if (note.pv !== POLICY_BUNDLE.pv)
+        return json(env, req, { error: "약관이 새로 바뀌었어요. 다시 가입해 주세요" }, 409);
+      const hash = await attemptHash(env, note.a);
+      const nonce = b64u(crypto.getRandomValues(new Uint8Array(16)));
+      const uid = crypto.randomUUID().replace(/-/g, "");
+      const expires = now + SESSION_DAYS * 86400e3;
+      const token = await mkSessionToken(env, expires);
+      const stmts = [
+        claimAccountStmt(env, { hash, nonce, noteExp: note.exp, now }),
+        env.DB.prepare(
+          `INSERT INTO users (id, provider, provider_subject, session_version, created_at, idv_subject_hmac,
+             idv_key_version, birthdate_enc, last_login_at, provider_token_enc, provider_token_key_version)
+           SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ? WHERE ${ACCOUNT_CLAIM_GUARD} AND {FENCE}`)
+          .bind(uid, provider, note.u, now, note.d, note.dv, note.bd, now, note.pk, note.pk.split(".")[0], hash, nonce),
+      ];
+      for (const [kind, action] of requiredPolicyKinds) {
+        const doc = POLICY_BUNDLE.docs[kind];
+        if (!doc) throw new Error("policy bundle missing kind: " + kind);
+        stmts.push(env.DB.prepare(
+          `INSERT INTO policy_events (user_id, kind, action, document_version, occurred_at, recorded_at)
+           SELECT ?, ?, ?, ?, ?, ? WHERE ${ACCOUNT_CLAIM_GUARD} AND {FENCE}`)
+          .bind(uid, kind, action, doc.hash, note.ta, now, hash, nonce));
+      }
+      stmts.push(env.DB.prepare(
+        `INSERT INTO sessions (token_hash, user_id, session_version, expires_at) SELECT ?, ?, 0, ?
+         WHERE ${ACCOUNT_CLAIM_GUARD} AND {FENCE}`)
+        .bind(await sha256(token), uid, expires, hash, nonce));
+      // 겹침(같은 로그인 계정 · 같은 본인확인 요약)은 장부의 유일키가 막고 묶음 전체가 되돌아간다([R-DUP-1]).
+      // 다시 찾아 있으면 「이미 가입돼 있어요」(결정26-가 · 가입 쿠키는 그대로) · 없으면 한 번만 다시 한다.
+      const member = async () => !!(await env.DB.prepare(
+        "SELECT 1 FROM users WHERE ((provider = ? AND provider_subject = ?) OR idv_subject_hmac = ?) AND {FENCE}")
+        .bind(provider, note.u, note.d).first());
+      for (let i = 0; ; i++) {
+        try { await env.DB.batch(stmts); break; }
+        catch (e) {
+          if (await member()) return json(env, req, { error: "이미 가입돼 있어요. 로그인해 주세요" }, 409);
+          if (i >= 1) throw e;
+        }
+      }
+      // 표식 ⓑ 를 못 땄으면(이미 쓴 시도 · 표식 ⓐ 없음 · 쪽지 만료) 뒤 문장은 아무것도 안 적었다 — 조건 ⓒ 거절.
+      if (!(await env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND {FENCE}").bind(uid).first())) return refused();
+      // 출입증은 지금 로그인과 같은 쿠키 하나다(결정24-가 · [R-SES-1]) — 본문에는 성공 표시만.
+      const r = json(env, req, { ok: true });
+      r.headers.append("Set-Cookie", setCookie(token));
+      r.headers.append("Set-Cookie", clearSignupCookie());
       return r;
     }
 

@@ -588,7 +588,7 @@ function failOn(db, needle) {
   syncFenceForTest(env.DB, env.LEDGER);
   const T0 = 1_800_000_000_000;
   const G = "guest-secret-value";
-  const base = { a: "attempt-AAAA", g: await guestHash(G), pk: "PKCIPHER-xyz" };
+  const base = { a: "attempt-AAAA", g: await guestHash(G), pk: "PKCIPHER-xyz", u: "subject-1234" };
   const at6 = { d: "IDVSUMMARY-qq", dv: "mockidv-v1", age14: true, bd: "BDCIPHER-zz" };
   const at7 = { pv: "PVHASH-77", ta: T0 - 5 };
   const mk = (s, extra = {}, o = {}) => makeNote(env, "kakao", { s, ...base, ...(s >= 6 ? at6 : {}), ...(s >= 7 ? at7 : {}), ...extra },
@@ -612,7 +612,7 @@ function failOn(db, needle) {
   }
 
   // N3. 그 단계에 있어야 할 값이 빠지면 만들지 않는다(조건 ⓐ · ⓖ).
-  for (const [s, drop] of [[4, "a"], [4, "g"], [4, "pk"], [6, "d"], [6, "dv"], [6, "bd"], [7, "pv"], [7, "ta"]]) {
+  for (const [s, drop] of [[4, "a"], [4, "g"], [4, "pk"], [4, "u"], [6, "d"], [6, "dv"], [6, "bd"], [7, "pv"], [7, "ta"]]) {
     await assert.rejects(mk(s, { [drop]: undefined }), /missing values/, t(`N3: 단계 ${s} 에서 ${drop} 없이 쪽지를 만들었다`));
   }
   await assert.rejects(mk(6, { age14: false }), /missing values/, t("N3: 만 14세 판정이 거짓인 쪽지를 만들었다"));

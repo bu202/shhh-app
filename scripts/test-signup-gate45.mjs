@@ -151,6 +151,9 @@ setCap(CAP);
   assert.ok(p && p.s === 4 && p.g === GH && typeof p.a === "string" && p.a.length >= 16, t("S2: 단계 4 쪽지가 안 열린다"));
   assert.match(p.pk, /^k1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/, t("S2: 제공자 열쇠가 잠긴 모양이 아니다"));
   assert.ok(!p.pk.includes(TOKEN) && !r.note.includes(TOKEN), t("S2: 제공자 열쇠가 평문으로 실렸다"));
+  // 결정27-가 — 그 문의 회원번호가 봉인 안에 실린다(마지막 창구가 회원 행에 적는 원본) · 봉인 밖 글자에는 없다.
+  assert.equal(p.u, "first-1", t("S2: 쪽지에 그 문의 회원번호가 없다"));
+  assert.ok(!r.note.includes("first-1"), t("S2: 회원번호가 쪽지 밖 글자에 드러났다"));
   assert.equal(await open4(env, r.note, { guest: "someone-else" }), null, t("S2: 다른 손님의 짝 열쇠로 쪽지가 열렸다"));
   assert.equal(await open4(env, r.note, { provider: "naver" }), null, t("S2: 다른 제공자로 쪽지가 열렸다"));
   // [R-SEAL-10] ① — 본관에 아무것도 안 남는다(계정 · 세션 · 정책 기록 · 열쇠).
@@ -161,7 +164,7 @@ setCap(CAP);
     assert.ok(!all.includes(v), t(`S2: 두 DB 에 ${what} 가 남았다`));
   // 156 — 쪽지 · 열쇠의 글자가 기록 · 주소에 없다.
   const joined = logs.join("\n");
-  for (const [what, v] of [["제공자 열쇠", TOKEN], ["쪽지", r.note], ["잠긴 열쇠", p.pk]]) {
+  for (const [what, v] of [["제공자 열쇠", TOKEN], ["쪽지", r.note], ["잠긴 열쇠", p.pk], ["회원번호", "first-1"]]) {
     assert.ok(!joined.includes(v), t(`S2 · 156: 기록에 ${what} 가 남았다`));
     assert.ok(!r.loc.includes(v), t(`S2 · 156: 돌아가는 주소에 ${what} 가 실렸다`));
   }
@@ -221,7 +224,7 @@ setCap(CAP);
   assert.equal(ext.turnstile, 1, t("S6: 사람 확인 회사를 한 번 부르지 않았다"));
   assert.ok(ext.tsBody.includes("ts-token"), t("S6: 손님의 사람 확인 표를 회사에 보내지 않았다"));
   const p5 = await openNote(env, ok.note, { provider: "kakao", expect: 5, guest: G, noteMax: CAP });
-  assert.ok(p5 && p5.a === p4.a && p5.g === p4.g && p5.pk === p4.pk, t("S6: 단계 5 쪽지가 앞 쪽지의 값을 옮기지 않았다"));
+  assert.ok(p5 && p5.a === p4.a && p5.g === p4.g && p5.pk === p4.pk && p5.u === p4.u && !!p5.u, t("S6: 단계 5 쪽지가 앞 쪽지의 값을 옮기지 않았다"));
   assert.equal(count(env, "consumed_signup_states"), 0, t("S6 · 141r: 가입 5 가 표식을 남겼다 — 표식은 가입 6 의 몫이다"));
   assert.equal(ext.provider, 0, t("S6: 가입 5 가 제공자를 불렀다"));
   // 쪽지가 안 통하면 사람 확인 회사를 부르기 전에 409 — 쿠키는 건드리지 않는다.

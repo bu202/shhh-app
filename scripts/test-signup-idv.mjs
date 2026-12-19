@@ -69,7 +69,7 @@ const count = (env, table, where = "", ...a) =>
     const a = o.a || "att-g6-" + (++attempt);
     const extra = s >= 6 ? { d: "x", dv: IDV_KEY_VERSION, age14: true, bd: "y" } : {};
     const x = s >= 7 ? { pv: "p", ta: 1 } : {};
-    return { a, text: await makeNote(env, o.provider || "kakao", { s, a, g: await guestHash(o.guest || G), pk: "PK-g6", ...extra, ...x },
+    return { a, text: await makeNote(env, o.provider || "kakao", { s, a, g: await guestHash(o.guest || G), pk: "PK-g6", u: "subject-g6", ...extra, ...x },
       { now: o.now ?? Date.now(), noteMax: CAP }) };
   };
   let ipn = 0;
@@ -176,6 +176,7 @@ const count = (env, table, where = "", ...a) =>
     assert.ok(p, t("G5: 새 쪽지가 단계 6 으로 안 열린다"));
     assert.equal(p.a, a, t("G5: 가입 시도 번호가 안 옮겨졌다"));
     assert.equal(p.pk, "PK-g6", t("G5: 제공자 열쇠 암호문이 안 옮겨졌다"));
+    assert.equal(p.u, "subject-g6", t("G5: 회원번호가 안 옮겨졌다(결정27-가)"));
     assert.equal(p.g, await guestHash(G), t("G5: 손님 확인값 요약이 안 옮겨졌다"));
     assert.equal(p.d, await idvSubjectHash(env, di), t("G5: 구분값 요약이 다르다"));
     // 서버 함수와 **따로** 계산한다 — 같은 함수로 기대값을 만들면 그 함수가 바뀌어도 시험이 따라간다.
