@@ -36,6 +36,7 @@ const heard = [];                                   // 응답 머리글 · 본�
 for (const k of ["log", "warn", "error"]) { const real = console[k]; console[k] = (...a) => { heard.push(a.map(String).join(" ")); if (k === "log") real(...a); }; }
 let who = "", TOKEN_LEN = 0;
 const asked = [];
+let tickets = 0; const ticket = () => "ticket-" + ++tickets;   // 사람 확인 표는 한 번만 쓴다
 globalThis.fetch = async (url) => {
   const u = String(url); asked.push(u);
   if (u.includes("challenges.cloudflare.com")) return Response.json({ success: true, action: "signup", hostname: "app.test" });
@@ -78,7 +79,7 @@ for (const provider of ENABLED_PROVIDERS) {
   assert.ok(b.jar.has("shh_g") && !b.jar.has("shh_s") && !b.jar.has("shh_t"), t(`${provider}: 처음 온 사람이 가입 쿠키만 든 상태가 아니다(${[...b.jar.keys()]}) ${first.status}`));
   assert.equal(users().filter((u) => u.provider === provider).length, 0, t(`${provider}: 관문 전에 계정이 생겼다`));
   const seen = new Set([b.jar.get("shh_g")]);
-  for (const [door, body] of [["human", { turnstile: "x" }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }]]) {
+  for (const [door, body] of [["human", { turnstile: ticket() }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }]]) {
     const r = await b.go("/signup/" + door, { method: "POST", body: { provider, ...body } });
     assert.equal(r.status, 204, t(`${provider}: 관문 ${door} 이 ${r.status} 다 ${await r.text()}`));
     seen.add(b.jar.get("shh_g"));
@@ -117,7 +118,7 @@ assert.equal(users().length, 3, t("계정이 셋이 아니다"));
   assert.equal((await b.go("/me", { method: "DELETE" })).status, 200, t("탈퇴가 안 된다"));
   await login(b, "kakao");
   assert.ok(b.jar.has("shh_g") && !b.jar.has("shh_s"), t("탈퇴한 사람을 알아봤다"));
-  for (const [door, body] of [["human", { turnstile: "x" }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }], ["finish", {}]])
+  for (const [door, body] of [["human", { turnstile: ticket() }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }], ["finish", {}]])
     assert.ok((await b.go("/signup/" + door, { method: "POST", body: { provider: "kakao", ...body } })).ok, t(`탈퇴한 사람의 재가입이 ${door} 에서 막혔다`));
   const now = users().find((u) => u.provider === "kakao");
   assert.ok(users().length === 3 && now.id !== old.id && now.idv_subject_hmac === old.idv_subject_hmac, t("다시 가입한 사람이 옛 회원이거나 본인확인이 다르다 — 위가 헛돈다"));
@@ -141,7 +142,7 @@ assert.ok(asked.some((u) => u.includes("oauth2.googleapis.com/token")) && asked.
     const b = browser(), r = await login(b, "kakao");
     if (!b.jar.has("shh_g")) { assert.match(r.headers.get("Location") || "", /#login=fail$/, t(`상한이 아닌 까닭으로 멈췄다(${r.headers.get("Location")})`)); last = len; break; }
     const st = [];
-    for (const [door, body] of [["human", { turnstile: "x" }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }]])
+    for (const [door, body] of [["human", { turnstile: ticket() }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }]])
       st.push((await b.go("/signup/" + door, { method: "POST", body: { provider: "kakao", ...body } })).status);
     assert.deepEqual(st, [204, 204, 204], t(`열쇠 ${len}자: 첫 관문을 지났는데 뒤에서 넘쳤다`));
   }

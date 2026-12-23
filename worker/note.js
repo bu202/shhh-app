@@ -114,16 +114,34 @@ export async function openNote(env, text, { provider, expect, guest, now = Date.
 }
 
 // ── 가입 시도 번호의 요약(결정13-다 조건 1) ─────────────────────────────────
-// 지금 표식(가입 값 원문 · 재개 표 원문)과 **다른 함수**이고, 입력에 「attempt|」 머리말을 붙여 두
-// 입력이 섞이지 않는다. 열쇠는 그 표 기본키를 이미 요약하는 표식 열쇠다 — 그래서 판 번호도 같다.
+// 지금 표식(가입 값 원문 · 재개 표 원문)과 **다른 함수**이고, 입력에 「attempt|」 머리말을 붙여
+// 입력이 섞이지 않는다(사람 확인 표의 지문은 「human|」). 열쇠는 그 표 기본키를 이미 요약하는 표식 열쇠다 — 그래서 판 번호도 같다.
 // ⛔ 그 열쇠의 교체는 교체 절차가 생기기 전까지 하지 않는다(조건 2 · 계획서 §13).
 export const ATTEMPT_KEY_VERSION = TOMBSTONE_KEY_VERSION;
-export async function attemptHash(env, attemptId) {
+async function markHash(env, label, value) {
   if (!env.TOMBSTONE_KEY) throw new Error("TOMBSTONE_KEY not configured");
-  if (typeof attemptId !== "string" || !attemptId) throw new Error("attempt id missing");
+  if (typeof value !== "string" || !value) throw new Error(label + " value missing");
   const k = await crypto.subtle.importKey("raw", ENC.encode(env.TOMBSTONE_KEY),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64u(await crypto.subtle.sign("HMAC", k, ENC.encode("attempt|" + attemptId)));
+  return b64u(await crypto.subtle.sign("HMAC", k, ENC.encode(label + "|" + value)));
+}
+export const attemptHash = (env, attemptId) => markHash(env, "attempt", attemptId);
+
+// ── 사람 확인 표의 지문 — 표 한 장은 한 번만 통과한다([R-HUM-1] ③ · 결정30-가) ─────────────
+// 비유: 검표소가 통과시킨 표의 지문을 우리 공책에도 적는다. 같은 지문은 한 줄만 들어가므로, 거의 동시에
+// 온 같은 표를 회사가 둘 다 통과시켜도(공식 문서가 그럴 수 있다고 적는다) 먼저 적은 하나만 다음으로 간다.
+// ⛔ 「있나 보고 적기」로 바꾸지 않는다 — 둘이 함께 「없다」를 보고 둘 다 지나간다.
+// ⛔ 회사가 통과시킨 **뒤에만** 부른다. 거절된 표까지 적으면 아무 글자나 보내 공책을 채울 수 있다.
+// ⛔ 다시 확인 창구(`APP-2`)도 이 함수를 지난다 — 같은 표가 두 창구를 하나씩 지나는 길도 이것이 막는다.
+// 표는 발급 뒤 5분만 산다(공식 문서). 지문은 적은 때부터 그 두 배를 남긴다 — 먼저 지워지면 다시 통과한다.
+export const HUMAN_MARK_TTL = 600e3;
+export async function claimHuman(env, { token, now = Date.now() }) {
+  const r = await env.DB.prepare(
+    `INSERT INTO consumed_signup_states (state_hash, kind, key_version, expires_at)
+     SELECT ?, 'human', ?, ? WHERE {FENCE}
+     ON CONFLICT (state_hash) DO NOTHING`)
+    .bind(await markHash(env, "human", token), TOMBSTONE_KEY_VERSION, now + HUMAN_MARK_TTL).run();
+  return (r.meta?.changes ?? 0) === 1;
 }
 
 // ── 표식 ⓐ — 유료 확인을 부르기 **전에** 따는 한 문장([R-ST-4] ② · [R-SEAL-7]) ─────────────

@@ -162,7 +162,7 @@ CREATE INDEX IF NOT EXISTS policy_events_user ON policy_events(user_id);
 --    폴더에는 이 공사가 없다 — 자물쇠와 세대 확인 없이 돌면 안 되기 때문이다(계획서 §11 결정6-가).
 CREATE TABLE IF NOT EXISTS consumed_signup_states (
   state_hash              TEXT PRIMARY KEY,
-  kind                    TEXT NOT NULL DEFAULT 'legacy' CHECK (kind IN ('legacy', 'signup', 'resume')),
+  kind                    TEXT NOT NULL DEFAULT 'legacy' CHECK (kind IN ('legacy', 'signup', 'resume', 'human')),
   key_version             INTEGER NOT NULL,
   idv_claimed_at          INTEGER,
   account_claimed_at      INTEGER,

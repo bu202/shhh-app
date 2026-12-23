@@ -33,7 +33,7 @@ export function rebuildSql({ generation, now }) {
       args: [generation] },
     { sql: `CREATE TABLE consumed_signup_states_new (
   state_hash              TEXT PRIMARY KEY,
-  kind                    TEXT NOT NULL DEFAULT 'legacy' CHECK (kind IN ('legacy', 'signup', 'resume')),
+  kind                    TEXT NOT NULL DEFAULT 'legacy' CHECK (kind IN ('legacy', 'signup', 'resume', 'human')),
   key_version             INTEGER NOT NULL,
   idv_claimed_at          INTEGER,
   account_claimed_at      INTEGER,

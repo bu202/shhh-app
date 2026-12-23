@@ -10,7 +10,7 @@ import assert from "node:assert";
 import fs from "node:fs";
 import worker from "../worker/index.js";
 import { APP_SIGNUP_SLOT, APP_TICKET_SLOT, APP_ERROR_SLOT } from "../worker/app-contract.js";
-import { openNote, guestHash, age14Ok, GATE6, NOTE_TTL } from "../worker/note.js";
+import { openNote, guestHash, age14Ok, GATE6, NOTE_TTL, HUMAN_MARK_TTL } from "../worker/note.js";
 import { makeD1, makeLedger } from "./_d1.mjs";
 
 const ORIGIN = "https://app.test";
@@ -43,13 +43,15 @@ const setCap = (v) => { GATE6.noteMax = v; };
 // ── 가짜 바깥 — 제공자(열쇠 · 회원번호)와 사람 확인 회사. **부른 횟수를 센다.** ──
 const TOKEN = "PTOK-very-secret-provider-access-key";
 const ext = { provider: 0, turnstile: 0, tsBody: null, sub: "sub-1", token: TOKEN,
-  ts: { success: true, action: "signup", hostname: HOST } };
+  ts: { success: true, action: "signup", hostname: HOST }, tsStatus: 200, tsRaw: null, tsThrow: false, tsGate: null };
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.includes("challenges.cloudflare.com")) {
     ext.turnstile++; ext.tsBody = String(init && init.body);
-    return new Response(JSON.stringify(ext.ts), { headers: { "Content-Type": "application/json" } });
+    if (ext.tsGate) await ext.tsGate();
+    if (ext.tsThrow) throw new TypeError("network");
+    return new Response(ext.tsRaw ?? JSON.stringify(ext.ts), { status: ext.tsStatus, headers: { "Content-Type": "application/json" } });
   }
   if (/kauth|kapi|nid\.naver|openapi\.naver/.test(u)) {
     ext.provider++;
@@ -79,14 +81,15 @@ async function roundTrip(env, { g = GH, provider = "kakao", via = "cb", sub = "s
   const set = res.headers.get("Set-Cookie") || "";
   return { res, set, loc: res.headers.get("Location") || "", note: (set.match(/shh_g=([^;,]*)/) || [])[1] || null };
 }
+let tsn = 0;   // 표는 한 번만 쓴다(결정30-가) — 같은 표를 일부러 다시 내는 시험만 token 을 준다
 const human = async (env, note, o = {}) => {
   const h = { Origin: ORIGIN, "Content-Type": "application/json", "CF-Connecting-IP": ip() };
   if (note) h.Cookie = "shh_g=" + note;
   if (o.guest !== null) h["X-Shh-Guest"] = o.guest ?? G;
   if (o.origin === null) delete h.Origin;
-  ext.turnstile = 0; ext.provider = 0;
+  if (!o.keep) { ext.turnstile = 0; ext.provider = 0; }
   const res = await worker.fetch(new Request(ORIGIN + "/api/signup/human", { method: "POST", headers: h,
-    body: JSON.stringify({ provider: o.provider || "kakao", turnstile: o.token ?? "ts-token" }) }), env);
+    body: JSON.stringify({ provider: o.provider || "kakao", turnstile: o.token ?? `ts-token-${++tsn}` }) }), env);
   const raw = await res.text();
   let body = null; try { body = raw ? JSON.parse(raw) : null; } catch { /* 본문 없음 */ }
   const set = res.headers.get("Set-Cookie");
@@ -227,7 +230,9 @@ setCap(CAP);
   assert.ok(ext.tsBody.includes("ts-token"), t("S6: 손님의 사람 확인 표를 회사에 보내지 않았다"));
   const p5 = await openNote(env, ok.note, { provider: "kakao", expect: 5, guest: G, noteMax: CAP });
   assert.ok(p5 && p5.a === p4.a && p5.g === p4.g && p5.pk === p4.pk && p5.u === p4.u && !!p5.u, t("S6: 단계 5 쪽지가 앞 쪽지의 값을 옮기지 않았다"));
-  assert.equal(count(env, "consumed_signup_states"), 0, t("S6 · 141r: 가입 5 가 표식을 남겼다 — 표식은 가입 6 의 몫이다"));
+  const marks = env.DB._db.prepare("SELECT * FROM consumed_signup_states").all();
+  assert.ok(marks.length === 1 && marks[0].kind === "human" && marks[0].idv_claimed_at === null && marks[0].account_claimed_at === null,
+    t("S6 · 141r: 가입 5 가 남긴 것이 표 지문 한 줄이 아니다 — 본인확인 표식은 가입 6 의 몫이다"));
   assert.equal(ext.provider, 0, t("S6: 가입 5 가 제공자를 불렀다"));
   // 쪽지가 안 통하면 사람 확인 회사를 부르기 전에 409 — 쿠키는 건드리지 않는다.
   for (const [label, text, o] of [["쪽지 없음", null, {}], ["단계 5 쪽지", ok.note, {}], ["다른 손님", note, { guest: "x" }],
@@ -240,18 +245,92 @@ setCap(CAP);
   }
   // 사람 확인 실패 — 성공 아님 · 다른 목적(action) · 다른 주소(hostname) · 빠진 칸 → 400 · 쿠키 없음.
   for (const [label, ts] of [["성공 아님", { success: false }], ["성공 아님 · 목적 주소는 맞음", { success: false, action: "signup", hostname: HOST }], ["목적 다름", { success: true, action: "login", hostname: HOST }],
-      ["주소 다름", { success: true, action: "signup", hostname: "evil.test" }], ["목적 · 주소 없음", { success: true }]]) {
+      ["주소 다름", { success: true, action: "signup", hostname: "evil.test" }]]) {
     ext.ts = ts;
     const r = await human(env, note);
     assert.equal(r.status, 400, t(`S6(${label}): 사람 확인 실패가 ${r.status} 다`));
     assert.equal(r.body && r.body.humanCheck, true, t(`S6(${label}): 사람 확인이 필요하다고 안 알려준다`));
+    assert.equal(r.body && r.body.code, "human_check_required", t(`S6(${label}): 이름표가 다르다`));
     assert.equal(r.set, null, t(`S6(${label}): 사람 확인 실패가 가입 쿠키를 건드렸다`));
+    assert.equal(count(env, "consumed_signup_states"), 1, t(`S6(${label}): 통과하지 못한 표의 지문을 적었다`));
   }
   ext.ts = { success: true, action: "signup", hostname: HOST };
   // Origin 없음 → 403 · 회사 호출 0.
   const noOrigin = await human(env, note, { origin: null });
   assert.equal(noOrigin.status, 403, t("S6: Origin 없는 요청이 403 이 아니다"));
   assert.equal(ext.turnstile, 0, t("S6: Origin 없는 요청이 회사를 불렀다"));
+}
+
+// ══ S6b · 151. 회사가 답하지 않으면 「사람 확인 실패」가 아니라 「잠시 뒤 다시」다([R-HUM-1] ④) ══
+{
+  const env = makeEnv();
+  const { note } = await roundTrip(env, { sub: "retry-1" });
+  const good = { success: true, action: "signup", hostname: HOST };
+  for (const [label, o] of [["네트워크 오류", { tsThrow: true }], ["5xx", { tsStatus: 503 }], ["5xx 거절 모양", { tsStatus: 500, ts: { success: false } }],
+      ["400 인데 성공 모양", { tsStatus: 400 }], ["302 인데 성공 모양", { tsStatus: 302 }],
+      ["400 거절 모양", { tsStatus: 400, ts: { success: false } }], ["403 거절 모양", { tsStatus: 403, ts: { success: false } }],
+      ["JSON 아님", { tsRaw: "<html>" }], ["성공 칸 없음", { ts: { action: "signup", hostname: HOST } }], ["빈 답(null)", { tsRaw: "null" }],
+      ["용도 이름 없음", { ts: { success: true, hostname: HOST } }], ["주소 없음", { ts: { success: true, action: "signup" } }],
+      ["용도 이름 다르고 주소 없음", { ts: { success: true, action: "login" } }], ["주소 다르고 용도 이름 없음", { ts: { success: true, hostname: "evil.test" } }]]) {
+    Object.assign(ext, o);
+    const r = await human(env, note);
+    Object.assign(ext, { ts: good, tsStatus: 200, tsRaw: null, tsThrow: false });
+    assert.equal(r.status, 502, t(`S6b(${label}): ${r.status} 다`));
+    assert.equal(r.body.code, "human_check_retry", t(`S6b(${label}): 이름표가 ${r.body.code} 다`));
+    assert.equal(r.body.error, "사람 확인을 잠시 사용할 수 없어요. 잠시 뒤 다시 시도해 주세요", t(`S6b(${label}): 문장이 다르다`));
+    assert.equal(r.set, null, t(`S6b(${label}): 가입 쿠키를 건드렸다`));
+    assert.equal(count(env, "consumed_signup_states"), 0, t(`S6b(${label}): 통과하지 못한 표의 지문을 적었다`));
+  }
+}
+
+// ══ S6c · 188. 사람 확인 표 한 장은 한 번만 통과한다 — 회사가 두 번 다 통과시켜도(결정30-가) ══
+{
+  const env = makeEnv(), T = "one-ticket-raw-value";
+  const a = await roundTrip(env, { sub: "once-a" }), b = await roundTrip(env, { sub: "once-b" });
+  // 회사가 거절한 표는 적지 않는다 — 그 표가 나중에 통과하면 지나간다.
+  ext.ts = { success: false };
+  assert.equal((await human(env, a.note, { token: T })).status, 400, t("S6c: 거절된 표가 통과했다"));
+  ext.ts = { success: true, action: "signup", hostname: HOST };
+  const before = Date.now(), first = await human(env, a.note, { token: T });
+  assert.equal(first.status, 204, t(`S6c: 처음 통과한 표가 ${first.status} 다`));
+  // 차례로 다시 — 같은 가입이든 다른 가입이든 안 된다. 답은 사람 확인 실패와 글자까지 같다.
+  ext.ts = { success: false };
+  const refused = await human(env, a.note);
+  ext.ts = { success: true, action: "signup", hostname: HOST };
+  for (const [label, note] of [["같은 가입", a.note], ["다른 가입", b.note]]) {
+    const r = await human(env, note, { token: T });
+    assert.equal(ext.turnstile, 1, t(`S6c(${label}): 회사가 통과시킨 갈래를 안 쟀다`));
+    assert.equal(r.status, 400, t(`S6c(${label}): 이미 쓴 표가 ${r.status} 다`));
+    assert.deepEqual(r.body, refused.body, t(`S6c(${label}): 답이 사람 확인 실패와 다르다 — 까닭이 샌다`));
+    assert.equal(r.set, null, t(`S6c(${label}): 이미 쓴 표가 가입 쿠키를 건드렸다`));
+  }
+  // 지문 한 줄 — 원문은 어디에도 없고, 표가 살아 있는 5분보다 오래 남는다.
+  const row = env.DB._db.prepare("SELECT * FROM consumed_signup_states").all();
+  assert.equal(row.length, 1, t(`S6c: 지문이 ${row.length}줄이다`));
+  assert.ok(HUMAN_MARK_TTL >= 300e3 && row[0].expires_at >= before + HUMAN_MARK_TTL, t("S6c: 표보다 지문이 먼저 지워진다"));
+  assert.ok(!dumpAll(env).includes(T), t("S6c: 표 원문이 장부에 남았다"));
+  // 새 표면 같은 앞 쪽지로 다시 지난다 — 막는 것은 표이지 손님이 아니다.
+  assert.equal((await human(env, b.note)).status, 204, t("S6c: 새 표인데 막혔다"));
+}
+// 동시 — 둘 다 회사를 지난 **뒤에** 함께 적으러 간다. 하나만 다음 쪽지를 받는다.
+{
+  const env = makeEnv(), a = await roundTrip(env, { sub: "race-a" }), b = await roundTrip(env, { sub: "race-b" });
+  let waiting = 0, go; const both = new Promise((r) => { go = r; });
+  ext.turnstile = 0;
+  ext.tsGate = async () => { if (++waiting === 2) go(); await both; };
+  const rs = await Promise.all([a, b].map((x) => human(env, x.note, { token: "race-ticket", keep: true })));
+  ext.tsGate = null;
+  assert.equal(ext.turnstile, 2, t("S6c 동시: 회사가 둘 다 통과시킨 경우를 안 쟀다"));
+  assert.deepEqual(rs.map((r) => r.status).sort(), [204, 400], t(`S6c 동시: ${rs.map((r) => r.status)}`));
+  assert.equal(rs.filter((r) => r.set).length, 1, t("S6c 동시: 다음 쪽지가 하나가 아니다"));
+}
+// 적지 못하면 통과가 아니다 — 장부가 고장 났거나 점검이 끼어들면 쪽지를 내지 않는다.
+{
+  const env = makeEnv(), { note } = await roundTrip(env, { sub: "broken-1" });
+  env.DB._db.exec("CREATE TRIGGER no_mark BEFORE INSERT ON consumed_signup_states BEGIN SELECT RAISE(ABORT, 'broken'); END");
+  const r = await human(env, note);
+  assert.equal(r.status, 500, t(`S6c: 지문을 못 적었는데 ${r.status} 다`));
+  assert.equal(r.set, null, t("S6c: 지문을 못 적었는데 다음 쪽지가 나갔다"));
 }
 
 // ══ S7. 가입 5 준비 검사 — 하나라도 없으면 503 · 회사 호출 0 · 쿠키 없음 ══
@@ -289,8 +368,8 @@ setCap(CAP);
 {
   const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   const src = strip(fs.readFileSync(new URL("../worker/index.js", import.meta.url), "utf8"));
-  const calls = [...src.matchAll(/\bturnstileOk\(/g)].map((m) => m.index);
-  assert.equal(calls.length, 2, t(`S9 · 136: turnstileOk 가 정의 말고 ${calls.length - 1}곳에서 불린다`));
+  const calls = [...src.matchAll(/\baskTurnstile\(/g)].map((m) => m.index);
+  assert.equal(calls.length, 2, t(`S9 · 136: askTurnstile 이 정의 말고 ${calls.length - 1}곳에서 불린다`));
   const handler = src.lastIndexOf('if (path === "/signup/', calls[1]);
   assert.ok(src.startsWith('if (path === "/signup/human")', handler), t("S9 · 136: 사람 확인을 부르는 자리가 가입 5 창구가 아니다"));
   assert.ok(!/signup\/start/.test(src), t("S9 · 결정20-가: 옛 가입 시작 창구가 코드에 남았다"));
@@ -326,5 +405,5 @@ setCap(null);
 globalThis.fetch = realFetch;
 console.log(`test-signup-gate45: ${n}개 통과 — 가입 4 첫 쪽지 입구(잠긴 입구 5경우 · 쿠키 모양 · 우리만 연다 · 본관 0행 · `
   + `/exchange 갈래 · 손님 값 모양 · 상한 넘음 · 열쇠 없는 답 · 기록 · 주소에 글자 0) · 가입 5 사람 확인 창구(쪽지 먼저 · `
-  + `회사 한 번 · 목적 · 주소 대조 · 실패 답은 쿠키를 안 건드림 · 준비 검사) · 사람 확인을 건너뛴 본인확인 0 · `
+  + `회사 한 번 · 목적 · 주소 대조 · 실패 답은 쿠키를 안 건드림 · 준비 검사 · 회사 무응답은 502 · 표 한 장은 한 번만) · 사람 확인을 건너뛴 본인확인 0 · `
   + `사람 확인 한 자리 · 크론 밖 표식 지우기 0 · 2월 29일생`);

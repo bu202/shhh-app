@@ -43,6 +43,8 @@ function seed(env, now) {
   L.exec(`INSERT INTO write_leases VALUES ('lease-stuck',1,1,${now - 1})`);
   D.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('css-old',1,${now - 1})`);
   D.exec(`INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('css-new',1,${now + 60e3})`);
+  // 사람 확인 표의 지문(결정30-가)도 같은 표에 산다.
+  D.exec(`INSERT INTO consumed_signup_states (state_hash, kind, key_version, expires_at) VALUES ('human-old','human',1,${now - 1}), ('human-new','human',1,${now + 60e3})`);
   D.exec("INSERT INTO users (id,provider,provider_subject,session_version,created_at) VALUES ('u1','k','1',0,0)");
   D.exec(`INSERT INTO sessions VALUES ('h-old','u1',0,${now - 1},NULL)`);
   D.exec(`INSERT INTO sessions VALUES ('h-rev','u1',0,${now + 60e3},${now - 1})`);      // 폐기됨 → 지운다
@@ -113,6 +115,8 @@ function seed(env, now) {
   // ★ 만료 **전에** 지우면 그 순간 replay 창이 다시 열린다.
   assert.equal(dc(env, "consumed_signup_states", "WHERE state_hash='css-new'"), 1,
     t("T45: 아직 안 만료된 소비 표식을 지웠다 — replay 창이 다시 열린다"));
+  assert.deepEqual(env.DB._db.prepare("SELECT state_hash FROM consumed_signup_states WHERE kind='human'").all().map((r) => r.state_hash), ["human-new"],
+    t("T45: 사람 확인 지문이 만료 뒤에도 남았거나 만료 전에 지워졌다"));
   // 세션·리미터도 같은 규칙.
   assert.equal(dc(env, "sessions", "WHERE token_hash='h-old'"), 0, t("T45: 만료 세션이 안 지워졌다"));
   assert.equal(dc(env, "sessions", "WHERE token_hash='h-rev'"), 0, t("T45: 폐기 세션이 안 지워졌다"));

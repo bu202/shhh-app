@@ -36,7 +36,7 @@ import {
   APP_RETURN_PATH, APP_SESSION_PATH, APP_FIELD, APP_VERIFIER_HASH_FIELD, APP_TICKET_SLOT, APP_ERROR_SLOT,
 } from "./app-contract.js";
 import {
-  TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash,
+  TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash, claimHuman,
   claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
   GUEST_HASH_RE, gate4Open, noteKeyOk, providerKeyBytes, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
 } from "./note.js";
@@ -190,6 +190,8 @@ export const ERROR_CODES = Object.freeze({
   "약관이 새로 바뀌었어요. 다시 가입해 주세요": "policy_changed_signup",
   "사람 확인이 필요해요. 다시 시도해 주세요": "human_check_required",
   "사람 확인이 필요해요. 다시 가입해 주세요.": "human_check_required_signup",
+  // 회사가 거절한 것과 답하지 않은 것을 가른다([R-HUM-1] ④ · `login_failed` / `login_retry` 와 같은 나눔).
+  "사람 확인을 잠시 사용할 수 없어요. 잠시 뒤 다시 시도해 주세요": "human_check_retry",
   "로그인 상태가 바뀌었어요. 다시 로그인해 주세요": "session_stale",
   "다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요": "account_changed",
   "형식이 올바르지 않아요": "bad_format",
@@ -1302,8 +1304,9 @@ const jsonFetch = async (url, init, onStatus) => {
 //
 // ⚠️ **바인딩이 아니라 HTTP 검증이다** — Pages Functions 에 Turnstile 바인딩은 없다(공식 문서).
 //    그래서 우리 Worker 가 가입 5 를 지날 때마다 Cloudflare 를 한 번 부른다.
-// ⚠️ 토큰은 **1회용이고 300초** 짜리다(공식 문서). 재사용은 `timeout-or-duplicate` 로 거부된다 —
-//    그 거부를 우리가 성공으로 바꾸지 않는다.
+// ⚠️ 토큰은 **300초** 짜리이고 한 번 쓰는 것이 목적이지만, 회사는 **거의 동시에 낸 같은 토큰이 둘 다
+//    통과할 수 있다**고 적는다(공식 문서 「Token reuse and network convergence」 · 2026-12-23 확인). 그래서
+//    통과한 토큰의 지문을 우리가 따로 적는다(`claimHuman` · 결정30-가). 재사용 거부를 성공으로 바꾸지도 않는다.
 // ⚠️ 실패 사유를 사용자에게 옮기지 않는다. 「사람 확인이 필요해요」 하나로 끝낸다 —
 //    사유 문자열은 Cloudflare 가 쓴 것이고 우리 화면의 말이 아니다.
 const TURNSTILE_VERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -1320,42 +1323,59 @@ export const turnstileHost = (env) => {
   return o ? new URL(o).hostname : null;
 };
 
-async function turnstileOk(env, req, token) {
-  if (typeof token !== "string" || !token || token.length > 2048) return false;
-  const want = turnstileHost(env);
-  if (!want) return false;                      // APP_ORIGIN 이 주소가 아니면 대조할 기준이 없다
-  const form = new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token });
-  const ip = req.headers.get("CF-Connecting-IP");
+// 답은 셋이다([R-HUM-1] ④): `ok` · `rejected`(회사가 정상 응답으로 거절 · 용도 이름이나 주소가 다름) ·
+// `retry`(답을 못 받았거나 믿을 수 없음 — 네트워크 · 시간 초과 · 200 이 아닌 상태 · 깨진 본문 · 빠진 칸). 뒤 둘은 통과가 아니다.
+// 묻는 모양과 읽는 규칙은 밖으로 낸다 — 측정 도구(`scripts/measure-outside.mjs`)가 **서버와 같은 것**을 쓴다.
+export const turnstileRequest = (secret, token, ip) => {
+  const form = new URLSearchParams({ secret, response: token });
   if (ip) form.set("remoteip", ip);
-  const r = await jsonFetch(TURNSTILE_VERIFY, {
-    method: "POST", body: form,
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-  });
-  // 못 받았거나(네트워크·시간 초과·JSON 이 아님) 성공이 아니면 **거부**다. 검증 서버 오류를
-  // 통과로 바꾸면 그 순간 Turnstile 은 없는 것과 같다.
-  if (r === null || r.success !== true) return false;
+  return [TURNSTILE_VERIFY, { method: "POST", body: form,
+    headers: { "Content-Type": "application/x-www-form-urlencoded" } }];
+};
+export function judgeTurnstile(r, status, want) {
+  // 못 받은 답을 통과로 바꾸면 그 순간 Turnstile 은 없는 것과 같다. 거절로 뭉개지도 않는다 —
+  // 손님이 할 일이 다르다(잠시 기다리기 / 사람 확인 다시 풀기).
+  // 200 이 아니면 본문이 성공이든 거절이든 믿지 않는다(검토 31) — 「정상 응답의 거절」만 거절이다.
+  if (!r || status !== 200 || typeof r.success !== "boolean") return "retry";
+  if (r.success !== true) return "rejected";
   // ⚠️ **`success` 만 보면 절반이다**(공식 문서 「Validate the action and hostname when
   //    specified」). 두 값이 **없는 응답도 거부**한다 — 「지정했을 때만 본다」를 「없으면
   //    통과」로 읽으면, 필드를 빼고 오는 응답 하나가 검사를 통째로 건너뛴다.
-  return r.action === TURNSTILE_ACTION && r.hostname === want;
+  if (typeof r.action !== "string" || typeof r.hostname !== "string") return "retry";
+  return r.action === TURNSTILE_ACTION && r.hostname === want ? "ok" : "rejected";
+}
+async function askTurnstile(env, req, token) {
+  if (typeof token !== "string" || !token || token.length > 2048) return "rejected";
+  const want = turnstileHost(env);
+  if (!want) return "retry";                       // APP_ORIGIN 이 주소가 아니면 대조할 기준이 없다
+  let status = 0;
+  const r = await jsonFetch(...turnstileRequest(env.TURNSTILE_SECRET, token, req.headers.get("CF-Connecting-IP")),
+    (s) => { status = s; });
+  return judgeTurnstile(r, status, want);
 }
 
 // 실패는 둘로 가른다([R-PROV-4] ③): `rejected` 는 제공자가 **정상 응답으로 거절**한 것(만료 · 이미 쓴
 // 코드 포함)이고, `retry` 는 답을 못 받았거나 믿을 수 없는 것(네트워크 · 시간 초과 · 깨진 본문 · 제공자
 // 서버 오류 · 열쇠 없는 성공 답 · 회원번호 없음)이다. 어느 쪽도 통과가 아니다.
-async function verifyProvider(env, redirect, name, code, state) {
-  const p = P[name];
+// 묻는 모양 셋은 측정 도구도 쓴다(위 `turnstileRequest` 와 같은 까닭).
+export const authorizeUrl = (env, redirect, name, state) => P[name].auth + "?" + new URLSearchParams({
+  response_type: "code", client_id: creds(env, name).id, state, redirect_uri: redirect,
+  ...(P[name].scope ? { scope: P[name].scope } : {}) });
+export function codeRequest(env, redirect, name, code, state) {
   const { id, secret } = creds(env, name);
   const form = new URLSearchParams({
     grant_type: "authorization_code", client_id: id, code, state,
     redirect_uri: redirect,
   });
   if (secret) form.set("client_secret", secret);   // 카카오는 보안 설정을 꺼두면 없어도 된다
+  return [P[name].token, { method: "POST", body: form,
+    headers: { "Content-Type": "application/x-www-form-urlencoded" } }];
+}
+export const meRequest = (name, token) => [P[name].me, { headers: { Authorization: "Bearer " + token } }];
+export const uidOf = (name, me) => me && P[name].uid(me);
+async function verifyProvider(env, redirect, name, code, state) {
   let status = 0;
-  const tr = await jsonFetch(p.token, {
-    method: "POST", body: form,
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-  }, (s) => { status = s; });
+  const tr = await jsonFetch(...codeRequest(env, redirect, name, code, state), (s) => { status = s; });
   // 로그에는 **제공자가 준 오류 코드까지만** 남긴다. 응답 본문을 통째로 찍으면 토큰·회원번호가
   // 운영 로그로 새는데, 고치는 데 필요한 건 어느 제공자가 무슨 코드로 거절했나뿐이다.
   // ⚠️ 오류 코드도 **제공자가 쓴 문자열**이다. 길이를 우리가 정하지 않으면 남의 서버가
@@ -1365,8 +1385,8 @@ async function verifyProvider(env, redirect, name, code, state) {
     console.log("[exchange] token fail", name, why(tr, "error", "error_code"));
     return { fail: tr && status < 500 && (tr.error || tr.error_code) ? "rejected" : "retry" };
   }
-  const me = await jsonFetch(p.me, { headers: { Authorization: "Bearer " + tr.access_token } });
-  const who = me && p.uid(me);
+  const me = await jsonFetch(...meRequest(name, tr.access_token));
+  const who = uidOf(name, me);
   if (!who) {
     console.log("[exchange] me fail", name, why(me, "error", "message"));
     return { fail: "retry" };
@@ -1779,8 +1799,8 @@ const ROUTES = [
   // 로그인 시작. **DB 를 아예 안 만진다** — 302 하나와 서명 하나다(그래서 세지도 않는다).
   // 모르는 제공자 이름은 여기서 안 걸린다 = 알 수 없는 라우트 = 404, 쓰기 0건.
   [new RegExp(`^/login/(?:${PROVIDER_RE})$`), ["GET"], false, null, false, "query"],
-  // 가입 5 — 사람 확인 창구(조각 ③). 주 D1 을 안 만진다(임차증 없음). 세션이 없다.
-  [/^\/signup\/human$/, ["POST"], false, "signup", false, "header"],
+  // 가입 5 — 사람 확인 창구(조각 ③). 통과한 표의 지문을 주 D1 에 적는다(결정30-가). 세션이 없다.
+  [/^\/signup\/human$/, ["POST"], true, "signup", false, "header"],
   // 가입 6 — 본인확인 창구(조각 ② · 결정16-다: 가입 5 ~ 8 이 가입 칸 하나를 분당 40 으로 같이 쓴다). 세션이 없다.
   [/^\/signup\/idv$/, ["POST"], true, "signup", false, "header"],
   [/^\/signup\/terms$/, ["POST"], false, "signup", false, "header"],
@@ -2557,7 +2577,7 @@ async function route(req, env, rc) {
 
     // ── 0-3. 가입 5 — 사람 확인 창구(계획서 §13 조각 ③ · 규칙 [R-ST-1] · [R-SEAL-10] ②) ──
     // 비유: 첫 번호표(단계 4 쪽지)를 든 손님만 사람 확인을 받고, 통과하면 다음 번호표(단계 5)로 바꿔 준다.
-    // 순서: 가입 칸(라우트 앞에서 이미 셌다) → 쪽지 검사 → 사람 확인 → 단계 5 쪽지.
+    // 순서: 가입 칸(라우트 앞에서 이미 셌다) → 쪽지 검사 → 사람 확인 → 표 지문 적기 → 단계 5 쪽지.
     // ⛔ 사람 확인 회사를 부르는 자리는 **여기 하나뿐이다**(시험 136) — 옛 가입 시작 창구는 조각 ③ 에서 지웠다.
     // ⛔ 실패 · 거절 답은 가입 쿠키를 건드리지 않는다(앞 쪽지가 그대로 남는다).
     if (path === "/signup/human") {
@@ -2576,7 +2596,11 @@ async function route(req, env, rc) {
         provider, expect: 4, guest: req.headers.get("X-Shh-Guest") || "", now, noteMax: GATE6.noteMax,
       }) : null;
       if (!note) return json(env, req, { error: "이미 처리된 가입 요청이에요. 다시 시작해 주세요" }, 409);
-      if (!(await turnstileOk(env, req, body.turnstile)))
+      const v = await askTurnstile(env, req, body.turnstile);
+      if (v === "retry")
+        return json(env, req, { error: "사람 확인을 잠시 사용할 수 없어요. 잠시 뒤 다시 시도해 주세요" }, 502);
+      // 회사가 통과시켰어도 **지문을 먼저 적은 요청만** 지나간다. 진 쪽의 답은 거절과 글자까지 같다.
+      if (v !== "ok" || !(await claimHuman(env, { token: body.turnstile })))
         return json(env, req, { error: "사람 확인이 필요해요. 다시 시도해 주세요", humanCheck: true }, 400);
       const next = await makeNote(env, provider, { s: 5, a: note.a, g: note.g, pk: note.pk, u: note.u },
                                   { now, noteMax: GATE6.noteMax });
@@ -2775,7 +2799,6 @@ async function route(req, env, rc) {
       //    없는 평문 한 줄이었다 — 브라우저가 그 글자를 그대로 그리고, 사용자는 앱으로
       //    돌아갈 길이 없었다. 어느 제공자인지도 말하지 않는다(설정 정보다).
       if (!providerPossible(env, m[1]) || !loginPossible(env)) return closedPage(env);
-      const { id } = creds(env, m[1]);
       // ⚠️ **여기서는 세지 않는다.** 예전엔 `/cb`·`/exchange` 와 같은 `login` 버킷으로 셌는데,
       //    한 번의 로그인이 두 자리를 지나므로 **한도 10 이 실제로는 완전한 로그인 5회**였다
       //    (실측). 공유 IP(회사·학교·모바일 CGNAT)에서는 그 5회를 건물 하나가 나눠 쓴다.
@@ -2805,12 +2828,7 @@ async function route(req, env, rc) {
         provider: m[1], nonce: (url.searchParams.get("n") || "").slice(0, 64), txn: await sha256(txn),
         b: CONTRACT[guest], g: GUEST_HASH_RE.test(g) ? g : "", guest, map, vh,
       });
-      const q = new URLSearchParams({
-        response_type: "code", client_id: id, state,
-        redirect_uri: returnMap(env, url.origin, m[1], map).redirect,
-      });
-      if (p.scope) q.set("scope", p.scope);
-      const r = redir(p.auth + "?" + q);
+      const r = redir(authorizeUrl(env, returnMap(env, url.origin, m[1], map).redirect, m[1], state));
       r.headers.append("Set-Cookie", setTxn(txn));
       return r;
     }

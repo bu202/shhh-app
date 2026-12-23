@@ -380,6 +380,7 @@ export const PINNED_CLOCK_SUITES = [
 // ⛔ 위 목록에는 면제가 적용되지 않는다.
 export const PINNED_CLOCK_EXEMPT = {
   "test-client.mjs": "화면 코드를 돌리며 fetch 를 mock 한다 — 진짜 리미터를 한 번도 지나지 않는다",
+  "test-measure.mjs": "429 는 가짜 바깥 회사가 내는 답이다 — 우리 서버의 라우트도 리미터도 지나지 않는다",
 };
 
 // ⚠️ **순수 함수다** — 검사 자신을 합성 입력으로 self-test 할 수 있어야 「검사를 무력화하는

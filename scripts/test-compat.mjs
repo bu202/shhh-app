@@ -417,6 +417,8 @@ const TXN_HASH = createHash("sha256").update(TXN_RAW).digest("base64url");
   // 별명 창구([R-NICK-1]): 새 문의 답 자리 셋과, 단어장 저장이 별명 칸을 거절하는 자리 하나.
   for (const k of ['409|"다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요"|accountChanged,error', '400|"형식이 올바르지 않아요"|error',
     '400|"형식이 올바르지 않아요"|error', '400|"그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요"|error']) add(k);
+  // 가입 5 가 「회사가 답하지 않음」을 거절과 갈라 낸다([R-HUM-1] ④ · 2026-12-23) — 새 자리 하나.
+  add('502|"사람 확인을 잠시 사용할 수 없어요. 잠시 뒤 다시 시도해 주세요"|error');
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

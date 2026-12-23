@@ -1508,13 +1508,12 @@ function befriend(env, a, b, status = "accepted") {
   for (const [m, p] of [["GET", "/book"], ["PUT", "/book"], ["GET", "/me"], ["DELETE", "/me"],
                         ["GET", "/friends"], ["POST", "/friends"], ["POST", "/friends/code"],
                         ["GET", "/friends/x/book"], ["PUT", "/friends/x"], ["DELETE", "/session"],
-                        ["POST", "/signup/idv"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"]])
+                        ["POST", "/signup/human"], ["POST", "/signup/idv"], ["GET", "/cb/kakao"], ["GET", "/exchange/naver"]])
     assert.equal(routeFor(m, p).lease, true, `T55: ${m} ${p} 가 주 D1 을 만지는데 임차증을 안 든다`);
   // 버킷: **라우트 하나에 하나.** GET 은 세지 않는다.
   assert.equal(routeFor("POST", "/friends").bucket, "friends", "T55: POST /friends 의 버킷이 friends 가 아니다");
   assert.equal(routeFor("POST", "/friends/code").bucket, "rotate", "T55: 회전이 자기 버킷을 안 쓴다");
   assert.equal(routeFor("POST", "/signup/human").bucket, "signup", "T55: 가입 5 가 가입 버킷을 안 쓴다");
-  assert.equal(routeFor("POST", "/signup/human").lease, false, "T55: 주 D1 을 안 만지는 가입 5 가 임차증을 든다");
   assert.equal(routeFor("GET", "/cb/kakao").bucket, "login", "T55: 콜백이 login 버킷이 아니다");
   assert.equal(routeFor("PUT", "/book").bucket, "write", "T55: 단어장 저장이 write 버킷이 아니다");
   // ⚠️ 2026-08-19 정정: 읽기도 **센다**. 예전에는 버킷이 `null` 이라 인증이 필요한 읽기가
@@ -1946,7 +1945,6 @@ function befriend(env, a, b, status = "accepted") {
       const rt = routeFor(m, p);
       if (!rt || rt.lease) continue;
       if (p.startsWith("/login/")) continue;   // 로그인 시작은 게이트가 막는 쪽이 맞다
-      if (p === "/signup/human") continue;     // 가입 5 도 막는 쪽이 맞다 — 주 D1 은 안 만지지만 가입 칸(ledger)을 세고, 점검 중 가입은 열지 않는다
       assert.equal(maintenanceAllows(MODE_UNBOUND, p, m), true, `T8-a1: ${m} ${p} 가 미바인딩에서 막혔다`);
     }
   }
