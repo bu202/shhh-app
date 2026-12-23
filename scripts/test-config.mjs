@@ -16,6 +16,10 @@
 
 import assert from "node:assert";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
+import "./_workers-shim.mjs";
+import { expectedShape, LEDGER_BEFORE } from "./rebuild.mjs";
+import { makeNote, idvSubjectHash, sealBirthdate, sealProviderKey, GATE6, IDV_KEY_VERSION, TOMBSTONE_KEY_VERSION } from "../worker/note.js";
+import { DELETION_KEY_VERSION } from "../worker/ledger.js";
 
 const R = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
 const has = (f) => existsSync(new URL("../" + f, import.meta.url));
@@ -329,6 +333,69 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
   // 값을 문서에 적지 않는다. 예시 키가 들어오면 그대로 쓰인다.
   assert.ok(!/[A-Za-z0-9+/]{40,}={0,2}/.test(rb.replace(/`[^`]*shhh-[^`]*`/g, "")),
     t(`${RUNBOOK} 에 비밀값처럼 생긴 긴 문자열이 있다`));
+}
+
+// ══ 7. 전환 순서 절(§19) 이 실제 공사 폴더와 맞나 · 미리보기가 운영 장부를 안 보나 ═════════════
+{
+  const rb = R(RUNBOOK), s19 = rb.slice(rb.indexOf("## 19. 전환 순서"));
+  assert.ok(s19.startsWith("## 19."), t("전환 순서 절(§19)이 없다"));
+  // 주 장부 — 아직 안 올린 공사(0005 부터)가 전부 이 절에 있고, 적힌 차례가 1차 → 2차다. 새 공사 파일을 더하고
+  // 절차서를 안 고치면 여기서 진다.
+  const files = readdirSync(new URL("../migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort()
+    .filter((f) => Number(f.slice(0, 4)) >= 5);
+  const at = files.map((f) => s19.indexOf("migrations/" + f));
+  assert.ok(files.length >= 7 && at.every((x) => x > 0), t("전환 순서 절에 빠진 주 장부 공사: " + files.filter((_, i) => at[i] < 0)));
+  assert.deepEqual([...at].sort((a, b) => a - b), at, t("전환 순서 절의 주 장부 공사 차례가 번호 차례와 다르다"));
+  assert.ok(s19.indexOf("scripts/rebuild.mjs --backup") > at.at(-1), t("표 다시 짜기(0010)가 새 칸 더하기보다 앞에 적혔다"));
+  // 별관 — 한꺼번에 올리므로, 다 올렸을 때 보여야 할 표 이름을 진짜 공사 파일에서 만들어 대조한다.
+  const want = Object.keys((await expectedShape("../migrations-ledger/", LEDGER_BEFORE)).cols).sort().join(" ");
+  assert.ok(rb.includes(want), t("절차서 §2 의 별관 표 이름이 공사 파일이 만드는 것과 다르다: " + want));
+  // ⛔ 한꺼번에 올리는 명령은 사본과 승인의 경계를 넘는다 — 치는 명령으로 적지 않는다.
+  assert.ok(!/^\s*npx wrangler d1 migrations apply/m.test(rb), t("절차서가 공사를 한꺼번에 올리는 명령을 적는다"));
+  // 절이 부르는 스위치의 명령이 도구에 실제로 있고, 비어 있는 값의 이름이 코드에 그대로 있다.
+  const ops = R("scripts/ops.mjs");
+  for (const [, c] of s19.matchAll(/scripts\/ops\.mjs (\w+)/g)) assert.ok(ops.includes(`"${c}"`), t(`절차서가 없는 스위치 명령을 부른다: ${c}`));
+  // 사본 도구는 스스로 셔터를 내린다 — 열린 상태에서만 시작한다. 적힌 차례가 내리기 → 비우기 → 연습 → 올리기 → 진짜 사본이어야 한다.
+  const seq = ["ops.mjs close", "ops.mjs drain", "backup.mjs backup --dry-run", "ops.mjs open", "backup.mjs backup  "].map((c) => s19.indexOf("\nnode scripts/" + c));
+  assert.ok(seq.every((x, i) => x > (i ? seq[i - 1] : 0)), t("절차서 §19-6 의 사본 차례가 도구와 어긋났다: " + seq));
+  for (const name of ["REMOTE_ROLLBACK_PROVEN", "REBUILD_BARRIER_TTL_MS"]) assert.ok(s19.includes(name) && R("scripts/rebuild.mjs").includes("export const " + name), t(`재야 할 값 ${name} 의 이름이 어긋났다`));
+
+  // 최상위에 `LEDGER` 를 붙이려면 미리보기가 **다른** 장부 둘을 먼저 가져야 한다.
+  const split = (cfg) => {
+    const ids = (c) => Object.fromEntries(((c && c.d1_databases) || []).map((d) => [d.binding, d.database_id]));
+    const top = ids(cfg), pre = ids(cfg.env && cfg.env.preview);
+    return !top.LEDGER || !!(pre.DB && pre.LEDGER && new Set([top.DB, top.LEDGER, pre.DB, pre.LEDGER]).size === 4);
+  };
+  const d = (a, b) => [{ binding: "DB", database_id: a }, ...(b ? [{ binding: "LEDGER", database_id: b }] : [])];
+  assert.deepEqual([{ d1_databases: d("1") }, { d1_databases: d("1", "2") }, { d1_databases: d("1", "2"), env: { preview: { d1_databases: d("3") } } },
+    { d1_databases: d("1", "2"), env: { preview: { d1_databases: d("1", "4") } } }, { d1_databases: d("1", "2"), env: { preview: { d1_databases: d("3", "4") } } }].map(split),
+    [true, false, false, false, true], t("미리보기 장부 검사가 헛돈다"));
+  assert.ok(split(parse(ROOT)), t("최상위에 LEDGER 가 있는데 미리보기 배포가 운영 장부를 본다 — env.preview 에 시험 장부 둘을 먼저 적는다(절차서 §19-2)"));
+
+  // 비밀값끼리 대신 쓰지 않는다([R-DB-4]) — 하나가 없을 때 다른 것으로 때우는 문장이 0건.
+  const all = ["worker/index.js", "worker/note.js", "worker/leave.js", "worker/ledger.js", "worker/ops.js", "worker/cleanup/index.js"].map(R).join("\n");
+  const swap = /env\.\w*(?:KEY|SECRET)\b\s*(?:\|\||\?\?)\s*(?:\w+\.)?env\.\w*(?:KEY|SECRET)\b/;
+  assert.ok(swap.test("env.BIRTHDATE_KEY || env.SIGNUP_NOTE_KEY") && !swap.test(all), t("비밀값 하나가 없을 때 다른 비밀값으로 때운다"));
+  // 봉인 함수마다 **자기 열쇠만** 있고 다른 비밀값을 읽으면 던지는 환경을 준다 — 겸용이 생기면 여기서 던진다(검사 185).
+  const only = (name) => new Proxy({ [name]: Buffer.alloc(32, 7).toString("base64url"), APP_ORIGIN: "https://app.test" }, { get(o, k) {
+    if (typeof k === "string" && /(?:KEY|SECRET)$/.test(k) && k !== name) throw new Error(`${name} 의 일에 ${k} 를 읽었다`);
+    return o[k];
+  } });
+  const g = "g".repeat(43);
+  for (const [name, use] of [["SIGNUP_NOTE_KEY", (e) => makeNote(e, "kakao", { s: 4, u: "s", g, a: "a".repeat(43), pk: "k1.a.b" }, { noteMax: 8192 })],
+      ["IDV_SUBJECT_KEY", (e) => idvSubjectHash(e, "di")], ["BIRTHDATE_KEY", (e) => sealBirthdate(e, "1999-01-01")],
+      ["PROVIDER_TOKEN_KEY", (e) => sealProviderKey(e, "kakao", "tok")]])
+    assert.ok(typeof await use(only(name)) === "string", t(`${name} 하나로 자기 일을 못 한다`));
+
+  // 회사를 고르기 전에는 판 번호에 기관 이름이 없다([R-DB-1]). 주소를 적는 순간 이름도 함께 적게 한다.
+  const named = (url, v) => !url || /^[a-z]+-v\d+$/.test(v);
+  assert.deepEqual([named(null, "v1"), named("https://x", "v1"), named("https://x", "nice-v1")], [true, false, true], t("기관 이름 검사가 헛돈다"));
+  assert.ok(named(GATE6.idvVerifyUrl, IDV_KEY_VERSION), t("본인확인 회사 주소가 있는데 요약의 판 번호에 기관 이름이 없다"));
+  // 자물쇠(요약 · 표식 열쇠)를 가는 길은 아직 없다 — 옛 판 행 알림과 장벽 길이가 먼저다(설계서 §13 · `APP-2` · `APP-4`). 판만 올리는 것을 막는다.
+  assert.deepEqual([IDV_KEY_VERSION.replace(/^[a-z]+-/, ""), TOMBSTONE_KEY_VERSION, DELETION_KEY_VERSION], ["v1", 1, 1],
+    t("열쇠 판이 올라갔는데 자물쇠를 가는 절차가 없다 — 설계서 §13 의 두 줄을 먼저 끝낸다"));
+  for (const k of ["SIGNUP_NOTE_KEY", "IDV_SUBJECT_KEY", "BIRTHDATE_KEY", "PROVIDER_TOKEN_KEY"])
+    assert.ok(new RegExp(`\\| 시크릿 \\| [^|]*\`${k}\``).test(rb), t(`절차서 §1 의 비밀값 표에 ${k} 줄이 없다`));
 }
 
 console.log(`test-config: ${n}개 통과 — 설정이 가리키는 파일 실재 · 배포 설정에 placeholder 0건 · `

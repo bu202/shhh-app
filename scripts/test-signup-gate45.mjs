@@ -110,6 +110,7 @@ const health = async (env) => (await (await worker.fetch(new Request(ORIGIN + "/
     assert.match(r.loc, /#login=signup_required/, t(`S1(${label}): 처음 오신 분에게 다른 답이 나갔다`));
     assert.equal(r.note, null, t(`S1(${label}): 잠긴 입구가 가입 쿠키를 끼웠다`));
     assert.equal(count(env, "users"), 0, t(`S1(${label}): 계정이 생겼다`));
+    assert.equal(ext.turnstile, 0, t(`S1(${label}): 잠긴 입구가 사람 확인 회사를 불렀다`));
     const h = await health(env);
     assert.equal(h.signupEntrance, false, t(`S1(${label}): 상태 확인 답이 잠긴 입구를 열렸다고 말한다`));
   }

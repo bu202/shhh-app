@@ -32,6 +32,7 @@ import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/l
 import { makeLedger } from "./_d1.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { makeCliEnv } from "./backup.mjs";
+import { runOps } from "./ops.mjs";
 import { acquireBarrier, releaseBarrier } from "../worker/ops.js";
 import { acquireLease, LEASE_MODES_REQUEST } from "../worker/ledger.js";
 import { runRebuild, runTakeover, rebuildState, rebuildSql, REBUILD_NAME, REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN,
@@ -827,6 +828,10 @@ const statuses = (LEDGER) =>
       t("공사-ㄴ: 만료 인덱스가 없다"));
     assert.deepEqual({ ...side.M.prepare("SELECT name, barrier_generation FROM rebuild_history").get() },
       { name: REBUILD_NAME, barrier_generation: 2 }, t("공사-ㄴ: 일지가 틀렸다"));
+    // 공사 뒤에 옛 코드로 되돌려도 가입 표식이 적힌다 — 배포된 옛 판(`cf0ea50`)이 쓰는 세 칸짜리 문장 그대로.
+    side.M.prepare("INSERT INTO consumed_signup_states (state_hash, key_version, expires_at) VALUES ('old-code', 1, 400)").run();
+    assert.equal(side.M.prepare("SELECT kind FROM consumed_signup_states WHERE state_hash = 'old-code'").get().kind, "legacy",
+      t("공사-ㄴ: 옛 코드가 적은 표식이 「옛 것」이 아니다"));
     assert.equal(fence(side.M), 2, t("공사-ㄴ: 본관 공사 세대가 자물쇠 세대가 아니다"));
     assert.deepEqual(bar(side.L), { mode: "open", barrier_kind: null, barrier_generation: 2 }, t("공사-ㄴ: 풀지 않았다"));
 
@@ -1160,6 +1165,88 @@ const statuses = (LEDGER) =>
     assert.deepEqual([sent, r.ok, fence(side.M), plate(side.L).barrier_kind], [2, true, g + 1, null],
       t("넘겨-ㅋ: " + JSON.stringify(r)));
   }
+
+  // ── 점검 스위치(`scripts/ops.mjs` · 절차서 §19) — 명령줄로 보낸 진짜 문장이 진짜 장부에서 돈다.
+  const OENV = { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger" };
+  const sw = (side, cmd, o = {}) => runOps({ cmd, approved: true, env: OENV, run: cliRun(side, o.hook), now: 1000, ...o });
+  const where = (side) => [side.L.prepare("SELECT mode FROM maintenance").get().mode, side.L.prepare("SELECT epoch FROM maintenance").get().epoch,
+    side.M.prepare("SELECT epoch FROM write_fence").get().epoch];
+  {
+    // 스위치-ㄱ. 갓 올린 두 장부는 번호가 어긋나 있고, 내렸다 올리면 맞는다 — 처음 맞추기가 이 두 번이다.
+    const side = mkSide();
+    side.L.prepare("UPDATE maintenance SET epoch = 7").run();
+    assert.deepEqual([(await sw(side, "status")).now.synced, where(side)], [false, ["open", 7, 0]], t("스위치-ㄱ: 어긋남을 못 본다"));
+    const c = await sw(side, "close");
+    assert.deepEqual([c.ok, c.before.mode, where(side)], [true, "open", ["maintenance", 8, 8]], t("스위치-ㄱ: 내리기 " + JSON.stringify(c)));
+    assert.equal((await sw(side, "close")).code, "wrong_mode", t("스위치-ㄱ: 이미 내린 셔터를 또 내렸다 — 비움 증거가 지워진다"));
+    // 손님이 남아 있으면 비움을 인증하지 않는다.
+    side.L.prepare("INSERT INTO write_leases (lease_id, epoch, started_at, expires_at) VALUES ('busy', 7, 0, 9e15)").run();
+    const no = await sw(side, "drain");
+    assert.deepEqual([no.ok, no.code, no.now.leases.live, no.now.drained], [false, "not_drained", 1, false], t("스위치-ㄱ: 손님이 있는데 비었다고 했다"));
+    side.L.prepare("DELETE FROM write_leases").run();
+    assert.deepEqual([(await sw(side, "drain")).now.drained, (await sw(side, "open")).now.synced, where(side)],
+      [true, true, ["open", 9, 9]], t("스위치-ㄱ: 비우고 올리기"));
+    assert.equal((await sw(side, "open")).code, "wrong_mode", t("스위치-ㄱ: 열린 셔터를 또 올렸다"));
+  }
+  // 스위치-ㄴ. 막는 자리 — 장부에 한 줄도 안 쓴다.
+  for (const [label, cmd, o, prep, code] of [
+    ["승인 덮개 없음", "close", { approved: false }, "", "approval"],
+    ["장부 이름 없음", "close", { env: { BACKUP_MAIN_DB: "shhh-db" } }, "", "config"],
+    ["모르는 명령", "restore", {}, "", "usage"],
+    ["임차증 해제는 없다", "leases", {}, "", "usage"],
+    ["복원 준비에서 열기", "open", {}, "UPDATE maintenance SET mode = 'restore_closed'", "wrong_mode"],
+    ["남의 자물쇠", "close", {}, "UPDATE maintenance SET barrier_kind = 'backup', barrier_owner = 'x', barrier_expires_at = 1", "contended"],
+  ]) {
+    const side = mkSide();
+    if (prep) side.L.prepare(prep).run();
+    const before = where(side), r = await sw(side, cmd, o);
+    assert.deepEqual([r.ok, r.code, where(side)], [false, code, before], t(`스위치-ㄴ(${label}): ` + JSON.stringify(r)));
+  }
+  {
+    // 스위치-ㄷ. 두 장부 사이에서 통신이 끊겼다 — 다시 치면 그 전환을 마저 끝내고 원하는 곳에 닿는다.
+    const side = mkSide();
+    let cut = true;
+    const hook = (name, sql) => (cut && /UPDATE maintenance SET mode/.test(sql) ? { code: 1, out: "", err: "net" } : undefined);
+    const r = await sw(side, "close", { hook });
+    const st = (await sw(side, "status")).now;
+    assert.deepEqual([r.code, st.mode, st.synced, st.orphan], ["failed", "open", false, false], t("스위치-ㄷ: 끊김 " + JSON.stringify([r, st])));
+    cut = false;
+    const again = await sw(side, "close", { hook });
+    assert.deepEqual([again.ok, again.now.mode, again.now.synced], [true, "maintenance", true], t("스위치-ㄷ: 이어 끝내지 못했다 " + JSON.stringify(again)));
+    // 표시만 적고 기록을 못 적었으면 상태가 그것을 말하고, 명령은 억지로 풀지 않는다.
+    side.L.prepare("UPDATE maintenance SET pending_transition = 'lost'").run();
+    const lost = await sw(side, "open");
+    assert.deepEqual([lost.code, lost.before.orphan, lost.before.pending], ["contended", true, "lost"], t("스위치-ㄷ: 기록 없는 표시 " + JSON.stringify(lost)));
+  }
+  {
+    // 스위치-ㅁ. 사본 도구의 자물쇠는 **열린 상태에서만** 잡힌다 — 내려 둔 채로는 `not_open`, 올리면 잡힌다(절차서 §19-6 의 차례).
+    // 임차증이 남아 있어도 올릴 수 있다 — 번호가 올라 옛 요청은 못 쓴다(번호 자체는 test-fence 7 이 잰다).
+    const side = mkSide();
+    const e = makeCliEnv({ cfg: { mainDb: "shhh-db", ledgerDb: "shhh-ledger" }, run: cliRun(side) });
+    const grab = () => acquireBarrier(e, { kind: "backup", owner: "b1", ttlMs: 1000, now: 1000 });
+    await sw(side, "close");
+    const held = side.L.prepare("SELECT epoch FROM maintenance").get().epoch;
+    side.L.prepare("INSERT INTO write_leases (lease_id, epoch, started_at, expires_at) VALUES ('dead', ?, 0, 1)").run(held - 1);
+    assert.deepEqual([(await grab()).code, side.L.prepare("SELECT barrier_kind k FROM maintenance").get().k], ["not_open", null], t("스위치-ㅁ: 내려 둔 채로 사본 자물쇠가 잡혔다"));
+    const o = await sw(side, "open");
+    assert.deepEqual([o.ok, o.now.synced, where(side)[2] > held], [true, true, true], t("스위치-ㅁ: 죽은 임차증 때문에 못 올렸다 " + JSON.stringify(o)));
+    assert.equal((await grab()).ok, true, t("스위치-ㅁ: 올린 뒤에도 사본 자물쇠가 안 잡힌다"));
+  }
+  {
+    // 스위치-ㅂ. 살아 있는 전환을 고아로 잘못 보고 절차서의 문장으로 풀었다 — 닫힌 쪽으로 어긋나고, 다시 치면 맞는다.
+    const side = mkSide();
+    const fix = /"(UPDATE maintenance SET pending_transition = NULL[^"]+)"/.exec(readFileSync(new URL("../docs/OPS_RUNBOOK.md", import.meta.url), "utf8"))[1];
+    let freed = 0;
+    const r = await sw(side, "close", { hook: (name, sql) => {
+      if (freed || !/INSERT INTO transitions/.test(sql)) return undefined;
+      const p = side.L.prepare("SELECT pending_transition p FROM maintenance").get().p;
+      freed = Number(side.L.prepare(fix.replaceAll("<pending 글자>", p)).run().changes);
+    } });
+    assert.deepEqual([freed, r.ok, r.code, r.now.synced, r.now.mode], [1, false, "not_synced", false, "open"], t("스위치-ㅂ: 잘못 푼 뒤의 상태 " + JSON.stringify(r)));
+    const again = await sw(side, "close");
+    assert.deepEqual([again.ok, again.now.synced, again.now.mode], [true, true, "maintenance"], t("스위치-ㅂ: 다시 쳐도 안 맞는다 " + JSON.stringify(again)));
+  }
+  assert.equal((await sw(mkSide(), "status", { run: async () => ({ code: 1, out: "", err: "SELECT secret" }) })).code, "unreadable", t("스위치-ㄹ: 못 읽은 상태를 답했다"));
 }
 
 await rm(tmp, { recursive: true, force: true });

@@ -818,7 +818,8 @@ npx wrangler d1 migrations apply shhh-db --remote
 npx wrangler d1 export shhh-db --remote --output ~/어딘가/shhh-db-YYYYMMDD.sql
 
 # 이전 — 반드시 백업 뒤에. 적용 후 스키마를 **다시 물어서** 확인한다(적용 ≠ 확인)
-npx wrangler d1 migrations apply shhh-db --remote
+# ⛔ 당시 사실(2026-08-14): 이 자리는 `wrangler d1 migrations apply` 였다 — 남은 공사를 한꺼번에 올려 사본과 승인의 경계를
+#    넘으므로 이제 쓰지 않는다. 파일 하나씩 올리는 순서는 docs/OPS_RUNBOOK.md §19 가 원본이다
 npx wrangler d1 execute shhh-db --remote --command "SELECT sql FROM sqlite_master WHERE name='friendships'"
 
 # 복원 시험 — 백업 파일이 진짜 살아나는지 본다. 원격을 안 건드리고 확인할 수 있다

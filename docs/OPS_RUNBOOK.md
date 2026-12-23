@@ -43,6 +43,7 @@
   ⛔ **옛 위험 세대(`f72f5225` 등)로 되돌리지 않는다** — 그 세대에 위협 52·56 이 살아 있다.
   ⚠️ 직전 production `19e69dee` 도 계정 라우트가 닫힌 확인된 배포라 후보이지만, 그 세대에는
   **위협 57~65** 의 수정이 없다.
+- **2026-12-23 — 전환 순서를 §19 한 절에 모았다.** 원격 사실은 바뀐 것이 없다. 처음부터 하려면 §19-1 부터 읽는다.
 - **공개 OAuth·계정 기능 출시는 No-Go다.** 이 문서를 끝까지 실행해도 그대로다 —
   남은 것은 §9 에 있다.
 - 이 문서의 모든 원격 작업은 **사용자 승인 대상**이다(`CLAUDE.md` §9). Claude 는 실행하지 않는다.
@@ -139,19 +140,23 @@
 npx wrangler d1 create shhh-ledger              # → database_id 가 출력된다
 # migration 을 **번호 순서대로** 건다. 새로 만드는 DB 라도 순서를 지킨다 —
 # `worker/ledger-schema.sql` 은 현재 기준 스키마일 뿐 운영 migration 파일이 아니다.
-npx wrangler d1 execute shhh-ledger --remote --file migrations-ledger/0001_ledger_init.sql
-npx wrangler d1 execute shhh-ledger --remote --file migrations-ledger/0002_deletion_key_check.sql
-npx wrangler d1 execute shhh-ledger --remote --file migrations-ledger/0003_rate_limits.sql
-# 표 여섯과 초기 행이 들어갔는지 (mode=open · epoch 는 아무 값)
+# ⛔ 빈 장부이므로 **전부를 한 번에** 올린다(회의 19) — 사본 도구가 뒤쪽 공사의 칸을 읽어서, 나누면 사본을 못 뜬다.
+for f in migrations-ledger/0*.sql; do echo "== $f"; npx wrangler d1 execute shhh-ledger --remote --file "$f" || break; done
+# 표가 다 생겼는지 — 아래 이름이 모두 보여야 한다:
+#   admin_reads backups cleanup_runs deletion_jobs deletion_keys deletions lease_resolutions maintenance rate_limits transitions write_leases
+npx wrangler d1 execute shhh-ledger --remote --command "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+# 초기 행이 들어갔는지 (mode=open · epoch 는 아무 값)
 npx wrangler d1 execute shhh-ledger --remote --command \
   "SELECT mode, epoch FROM maintenance WHERE id = 1"
 npx wrangler d1 execute shhh-ledger --remote --command \
   "SELECT COUNT(*) FROM deletions; SELECT COUNT(*) FROM write_leases; SELECT COUNT(*) FROM cleanup_runs; SELECT COUNT(*) FROM deletion_keys; SELECT COUNT(*) FROM rate_limits"
 ```
 
+- ⛔ 최상위에 붙이기 전에 미리보기 배포를 먼저 갈라 둔다(§19-2) — 안 그러면 미리보기가 운영 장부를 만진다.
 - `database_id` 는 **비밀값이 아니다**(KV 네임스페이스 id 와 같은 성격). 설정 파일에 적어도 된다.
 - ⚠️ **id 를 추측해서 미리 적지 않는다.** 가짜 id 는 배포를 통과하고 **첫 질의에서** 터진다.
-- ⚠️ 여섯 표가 다 있어야 한다(`0003` 이 `rate_limits` 를 더했다 — 남용 방지 카운터가
+- ⚠️ 도중에 멈췄으면 처음부터 다시 돌리지 않는다 — 칸을 더하는 공사는 두 번 돌리면 실패한다. 멈춘 파일부터 이어서 올린다.
+- ⚠️ 표가 다 있어야 한다(`0003` 이 `rate_limits` 를 더했다 — 남용 방지 카운터가
   2026-08-20 에 주 D1 에서 옮겨 왔다 · 위협 49). `readMode()` 가 지나가는 것은 `maintenance`
   하나뿐이라, 절반만 걸린 ledger 는 게이트를 멀쩡히 통과하고 **첫 계정 삭제에서만** 터진다.
   그 실패를 배포자가 먼저 보게 하려고 `/api/ready` 의 `ledger` 가 여섯 표를 다 건드린다.
@@ -267,6 +272,8 @@ npx wrangler d1 execute shhh-db --remote --command "SELECT * FROM write_fence"
 
 ## 6-2. ledger 에 `0004` 적용 + 두 DB 동기화 (2026-08-25)
 
+✅ `0004` 는 §2 에서 이미 함께 올라간다 — 여기서는 무엇이 생기는지와 맞추는 까닭만 읽는다. 맞추는 명령은 §19-6 이다.
+
 `0004` 는 `maintenance.pending_transition` 컬럼과 `transitions`·`lease_resolutions` 두 표를
 더한다. ⚠️ **`ALTER TABLE ADD COLUMN` 은 `IF NOT EXISTS` 를 못 쓴다** — 두 번 돌리면 실패한다.
 이미 적용됐는지는 컬럼 목록으로 확인한다.
@@ -283,7 +290,7 @@ npx wrangler d1 execute shhh-ledger --remote --command \
 ```
 
 **그 다음 두 DB 를 맞춘다.** 맞추는 것은 SQL 이 아니라 **전환 프로토콜**이다 — 신규 lease 를
-막고, 주 D1 fence 를 올리고, ledger 를 확정하는 세 단계다(`worker/ops.js` 의 `setMode`).
+막고, 주 D1 fence 를 올리고, ledger 를 확정하는 세 단계다(`worker/ops.js` 의 `setMode` · 원격에서 부르는 길은 `scripts/ops.mjs` · §19-6).
 ⚠️ **손으로 `UPDATE write_fence` 를 치지 않는다.** 그러면 신규 lease 차단 단계를 건너뛰어,
 그 창에 들어온 요청이 옛 epoch 을 들고 나가 곧바로 막힌다(사용자에게는 이유 없는 503 이다).
 
@@ -311,6 +318,8 @@ npx wrangler d1 execute shhh-db --remote --command \
 **중단 기준:** ③ 이 0 이 아니면 배포하지 않는다 — 새 칸에 값이 있을 수 없다.
 
 ## 6-5. ledger 에 `0005` 적용 — 백업 inventory (2026-08-26)
+
+✅ `0005` 도 §2 에서 이미 함께 올라간다. 아래는 까닭과 확인 명령이다.
 
 `0005` 는 `backups` 표를 만든다. **이 표가 없으면 정리 크론이 삭제 표식 정리에서 실패한다** —
 그건 결함이 아니라 의도된 fail-closed 다(「백업이 있는지 모른다」를 「없다」로 읽지 않는다).
@@ -340,7 +349,7 @@ SQLite 는 `CHECK` 를 `ALTER` 로 바꾸지도 못한다.
 
 ## 6-6. 백업용 R2 버킷과 `BACKUPS` 바인딩 (2026-08-27)
 
-⚠️ **ledger 의 `0006` 은 없어졌다.** `object_bytes`·`object_hash` 를 비롯한 백업 inventory 의
+⚠️ **옛 ledger `0006`(백업 칸 더하기)은 없어졌다** — 지금의 `0006` 은 다른 공사다(관리자 열람 대장). `object_bytes`·`object_hash` 를 비롯한 백업 inventory 의
 칸이 전부 **`0005` 하나** 안으로 들어갔다 — ledger D1 이 아직 만들어지지도 않았으므로
 적용된 적 없는 `ALTER` 를 따로 들고 있을 이유가 없다. 적용은 §6-5 의 `0005` 하나로 끝난다.
 
@@ -460,6 +469,8 @@ IP·UID·요청 경로·자유 입력 사유는 저장하지 않는다(사용자
 
 ## 7. 배포 — 순서가 곧 방어다
 
+⛔ **전체 순서의 원본은 §19-1 이다**(2026-12-23). 이 절은 그 표의 차례 10 에서 치는 명령을 담는다.
+
 **순서를 바꾸지 않는다.** 앞의 것이 없으면 뒤의 것이 사용자에게 오류로 보인다.
 
 ⚠️ **배포가 끝나면 `scripts/deployed.mjs` 의 `DEPLOYED_SOURCE` 를 그 source 커밋으로 바꾼다.**
@@ -469,7 +480,7 @@ IP·UID·요청 경로·자유 입력 사유는 저장하지 않는다(사용자
 
 1. §2 ledger D1 생성 + migration
 2. §5 시크릿 등록
-3. §6 주 D1 `0005` 적용
+3. 주 D1 공사 전부 — §19-5 · §19-7 · §19-8(⛔ 당시 사실: 이 줄은 「§6 주 D1 `0005` 적용」뿐이었다)
 4. §4 바인딩 커밋
 5. **앱 배포** — `npm test` 통과 후, 커밋한 상태에서:
    ```bash
@@ -929,7 +940,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<프로젝트>.pages.dev/
 | **G1** | **개인정보 문의 전용 도메인 이메일** | ✅ **닫혔다(2026-09-04).** 생성·수신 테스트·방침 개정(11차)·stamp·**배포**까지 끝났고, 라이브가 `pv=df65c0718914` 를 답하며 옛 Gmail 주소는 0건이다. ⛔ **보내는 설정은 여전히 없다** | ~~도메인 확보~~ ✅ → ~~`privacy@<도메인>` 생성~~ ✅ → ~~**실제로 보내서 받아 보기**(수신 테스트)~~ ✅ 2026-09-04 → ~~`privacy.html`·`policies-src/*` 개정~~ ✅ → ~~`node scripts/policies.mjs stamp`~~ ✅ 2026-09-04 `pv=df65c0718914` → ~~새 `pv` 배포~~ ✅ `a9ca2ca4` |
 | **G2** | **Turnstile 원격 구성** | ❌ ①(로컬 준비)만 | widget 생성 → `TURNSTILE_SITE_KEY`(vars)·`TURNSTILE_SECRET`(secret) 등록 → **운영 호스트·action 검증** → 실브라우저 확인 |
 | **G3** | **백업 절차**(B1~B9) | ⚠️ **스크립트는 있다**(`scripts/backup.mjs` · 2026-08-26) · **R2 버킷·키 파일은 없다** → 지금은 `config` 로 fail-closed | R2 비공개 버킷 생성 → lifecycle **7일 만료** → 암호화 키 파일을 **버킷 밖**에 두기 → `BACKUP_*` 4개 설정 → `node scripts/backup.mjs backup --dry-run` 통과 → 실제 1회 → **B1~B9 전부 참** |
-| **G6** | **원격 migration `0007`·ledger `0005`** | ❌ 미적용 | §6-4 · §6-5. ⛔ **정리 Worker 배포보다 먼저** — 없으면 표식 정리가 fail-closed 로 실패한다. ⚠️ 옛 ledger `0006` 은 2026-08-27 에 `0005` 안으로 **합쳐졌다**(적용된 적이 없는 migration 이라 `ALTER` 로 따로 들 이유가 없다) |
+| **G6** | **원격 migration `0007`·ledger `0005`** | ❌ 미적용 | §6-4 · §6-5 · 순서의 원본은 §19-1. ⛔ **정리 Worker 배포보다 먼저** — 없으면 표식 정리가 fail-closed 로 실패한다. ⚠️ 옛 ledger `0006` 은 2026-08-27 에 `0005` 안으로 **합쳐졌다**(적용된 적이 없는 migration 이라 `ALTER` 로 따로 들 이유가 없다) |
 | **G6-1** | **R2 버킷 `shhh-backups` 와 정리 Worker 의 `BACKUPS` 바인딩** | ❌ 없음 | **§6-6**. 백업 inventory 를 자동으로 맞추는 데 쓴다. ⛔ **막는 백업 행이 생기기 전에** 붙인다 — 막는 행이 있는데 바인딩이 없으면 정리 회차가 매번 실패한다 |
 | **G4** | **D1 요금제 대시보드 확인** | ⚠️ 사용자 선언(Free)만 | 대시보드에서 실제 등급 확인. ⛔ 경과일·bookmark 로 **추론하지 않는다** |
 | **G5** | **최신 정책 번들 원격 반영** | ❌ 라이브는 옛 `pv` | 배포 후 `GET /api/policies` 의 `pv` 가 `worker/policies.js` 와 같은지 실측 |
@@ -957,8 +968,9 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<프로젝트>.pages.dev/
 
 ```
 migration 승인 요청
-  → [두 DB 를 멈춘다]              ← 유지보수 전환 → drain 확인 (§7 · §10)
+  → 점검 모드가 `open` 이고 두 장부의 번호가 맞나   ← `node scripts/ops.mjs status` (§19-6)
   → node scripts/backup.mjs backup
+      → 자물쇠를 잡는다              (스스로 점검으로 돌리고 비운다 · 이미 점검 중이면 `not_open` 으로 끝난다)
       → 정지(quiescence) 확인       (모드·전환·drain 증거·임차증 0·fence==epoch)
                                     ⛔ **하나라도 못 읽으면 여기서 끝난다. inventory 에 행도 안 남는다**
       → inventory 에 pending 기록  (실패하면 중단 — export 도 시작하지 않는다)
@@ -976,7 +988,7 @@ migration 승인 요청
       → inventory ready
   → node scripts/backup.mjs gate   ← 0이 아니면 **migration 을 실행하지 않는다**
   → [사람의 migration 승인]        ← 백업 성공이 이 승인을 대신하지 않는다
-  → npx wrangler d1 migrations apply …   ← 사람이 따로 친다
+  → 주 장부 공사를 파일 하나씩(§19-7)   ← 사람이 따로 친다. ⛔ `d1 migrations apply` 는 쓰지 않는다(§19-1)
 ```
 
 ### 18-2-1. `reconcile` — inventory 와 R2 의 실제를 맞춘다 (2026-08-27)
@@ -1042,7 +1054,7 @@ npx wrangler d1 execute shhh-ledger --remote --command \
 `scripts/backup.mjs` 의 `MIN_NODE` 이고 `package.json` 의 `engines.node`·`.nvmrc` 가 거기서 온다.
 
 - ⛔ **키를 값으로 넘기지 않는다**(`BACKUP_KEY=...`). 프로세스 목록과 셸 기록에 남는다.
-- **dry-run 은 원격에 한 글자도 쓰지 않는다**: `node scripts/backup.mjs backup --dry-run`.
+- **dry-run 은 원격에 한 글자도 쓰지 않는다**: `node scripts/backup.mjs backup --dry-run`. 자물쇠를 안 잡으므로 이것만은 **미리 내리고 비운 뒤에** 돈다(§19-6).
 - ⛔ **`restore` 하위 명령이 없다. 앞으로도 만들지 않는다**(자동 복원 금지).
 
 - 자동 백업은 허용, **자동 복원은 금지**(경로 자체를 만들지 않는다 — `scripts/test-backup.mjs` B8 이
@@ -1066,3 +1078,165 @@ npx wrangler d1 execute shhh-ledger --remote --command \
 
 ⚠️ **실제 대장 파일이나 개인정보 예시 파일을 저장소에 만들지 않는다.**
 `scripts/test-docs.mjs` 검사 35 가 그런 파일이 추적되기 시작하면 실패한다.
+
+## 19. 전환 순서 — 처음부터 끝까지 한 번에 읽는 절 (2026-12-23 · 회의 19)
+
+**비유**: 가게를 새 건물로 옮기는 날의 순서표다. 빈 연습용 가게에서 한 번 다 해 보고, 진짜 가게는 그 뒤에 옮긴다.
+옮기는 동안 셔터는 내려 두고, 앞의 칸에 확인 표시가 없으면 다음 칸으로 가지 않는다.
+
+⛔ **이 절을 쓴 날 원격에서 실행한 것은 하나도 없다.** 아래 「승인」 칸이 적힌 줄은 그때마다 사용자 승인을 따로 받는다 —
+한 번의 승인을 다음 줄로 넓히지 않는다. 계정을 여는 것은 이 절을 다 해도 여전히 No-Go 다(§12 · §18).
+
+### 19-1. 순서표
+
+| 차례 | 쉬운 말 | 실제로 하는 일 | 승인 | 여기서 멈추는 때 |
+|---|---|---|---|---|
+| 1 | 연습용 가게를 차린다 | 시험 장부 둘을 만들고 미리보기 배포가 그것만 보게 한다(§19-2) | 필요 | 미리보기가 운영 장부의 번호를 하나라도 갖고 있다 |
+| 2 | 연습용 가게에서 아래 4 ~ 10 을 끝까지 해 본다 | 같은 명령을 시험 장부 이름으로 | 1 에 포함 | 하나라도 이 절과 다르게 움직인다 — 이 절을 먼저 고친다 |
+| 3 | 연습하면서 비어 있는 시간 값을 잰다 | §19-3 의 표 | 1 에 포함 | 틀린 번호의 공사가 통째로 되돌려지지 않는다 → 9 를 하지 않는다 |
+| 4 | 안내문을 새로 쓴다 | 방침 새 판(§19-4) | 필요 | 새 판이 없으면 11 을 하지 않고, 5 에서 `PROVIDER_TOKEN_KEY` 를 뺀다 |
+| 5 | 열쇠를 넣는다 | §5 — 이름은 §1 표가 원본이다 | **사용자가 직접** | `secret list` 에 빠진 이름이 있다 |
+| 5-1 | 사본을 넣어 둘 금고를 마련한다 | R2 버킷과 7일 만료 규칙(§6-6) · 사본 열쇠 파일. ⚠️ 무료 한도 안이어도 결제 수단 등록을 요구할 수 있다 — 확인하지 않았다 | **사용자가 직접** | 금고가 없으면 8 의 사본 도구가 시작하지 않는다 |
+| 6 | 빈 별관을 짓는다 | 삭제 표식 장부를 만들고 공사 전부를 올린다(§2) | 필요 | 표가 하나라도 모자란다 |
+| 7 | 본관의 밀린 공사를 한다 | 손 사본 → 주 장부 `0005` ~ `0007`(§19-5) | 필요 | 사본이 안 풀리거나 행 수가 다르다 |
+| 8 | 두 장부의 번호를 맞추고 사본을 뜬다 | 스위치 두 번(§19-6) → 사본 도구(§18-2) | 필요 | `synced` 가 참이 아니다 · 사본 검증이 실패한다 |
+| 9 | 본관에 새 칸을 더한다 | 주 장부 `0008` · `0009` · `0011` · `0012`(§19-7) → 조건이 되면 `0010`(§19-8) | 필요 | 한 줄이라도 실패하면 거기서 멈추고 알린다 |
+| 10 | 바꿔 달 새 코드를 올린다 | 바인딩 커밋(§4) → 앱 배포(§7 의 5) → 정리 크론 배포(§7 의 6) | 필요 | `/api/ready` 가 §8 의 기대값이 아니다 |
+| 11 | 문을 연다 | 이 문서의 범위 밖이다 — 출시 게이트가 정한다 | 필요 | — |
+
+⛔ **장부 공사가 언제나 코드보다 먼저다.** 새 코드는 로그인할 때마다 `0012` 의 칸을 읽는다 — 코드가 먼저 나가면 로그인이 전부 실패한다.
+거꾸로 새 칸이 먼저 생기는 것은 괜찮다: 지금 배포된 옛 코드(`cf0ea50`)는 새 칸을 읽지 않고, 다시 짠 표에도 세 칸짜리 옛 문장이
+그대로 들어간다(`scripts/test-ops-race.mjs` 공사-ㄴ 이 잰다).
+
+⛔ **`wrangler d1 migrations apply` 를 쓰지 않는다.** 그 명령은 폴더에 남은 공사를 **한꺼번에** 올려서 7 과 9 의 경계(사본과 승인)를
+넘어 버린다. 언제나 파일 하나씩 `--file` 로 올리고 그 자리에서 확인한다.
+
+### 19-2. 연습용 가게 — 미리보기 배포가 운영 장부를 보지 않게
+
+⛔ **지금 설정으로는 미리보기 배포도 운영 주 장부를 본다** — `wrangler.jsonc` 에 `env.preview` 가 없다. 지금은 삭제 표식 장부가 없어
+계정 문이 닫혀 있을 뿐이다. 최상위에 `LEDGER` 를 붙이는 순간 미리보기가 운영 장부 **둘 다** 만지게 된다.
+
+1. `npx wrangler d1 create shhh-db-staging` · `npx wrangler d1 create shhh-ledger-staging`
+2. `wrangler.jsonc` 의 `env.preview` 에 그 둘을 `DB` · `LEDGER` 로 적는다. **최상위에 `LEDGER` 를 적는 커밋보다 먼저이거나 같은 커밋이다** —
+   `scripts/test-config.mjs` 가 순서를 강제한다(최상위에 `LEDGER` 가 있는데 미리보기 장부가 없거나 번호가 같으면 실패).
+   ⚠️ 이런 설정은 위에서 물려받지 않는다 — `vars` 와 나머지 바인딩도 미리보기 쪽에 다시 적어야 한다.
+3. 미리보기 비밀값은 **운영과 다른 값**으로 새로 만든다(`wrangler pages secret put <이름> --project-name shhh-app --env preview`).
+4. ⚠️ `*.pages.dev` 주소에서는 계정 문이 안 열린다 — 엣지 방어를 걸 수 없는 주소라 코드가 닫는다(§13). 가입을 끝까지 걸어 보려면
+   우리 도메인 아래 시험용 주소가 있어야 하고, 제공자 콘솔에 그 주소를 등록하는 일은 **사용자가 직접** 한다.
+5. 시험 장부에 **진짜 손님의 자료를 옮기지 않는다.** 크기를 재려면 지어낸 행을 넣는다.
+
+### 19-3. 연습하면서 재는 값
+
+⛔ 아래 넷이 비어 있는 동안 그 줄이 막는 일은 시작되지 않는다 — 코드가 막는다. 어림잡아 채우지 않는다.
+
+| 쉬운 말 | 무엇을 재나 | 어디에 적나 | 비어 있으면 |
+|---|---|---|---|
+| 한 봉투에 담아 보낸 명령이 하나라도 틀리면 전부 없던 일이 되나 | 아래 명령 | `scripts/rebuild.mjs` 의 `REMOTE_ROLLBACK_PROVEN` | 표 다시 짜기를 못 한다 |
+| 표를 다시 짜는 데 걸리는 시간 | 운영 크기의 지어낸 행으로 `0010` 을 돌린 시간 | 같은 파일의 `REBUILD_BARRIER_TTL_MS` | 표 다시 짜기를 못 한다 |
+| 사본을 뜨는 동안 셔터를 내려 두는 시간 | 잠금 → 비움 → 사본 둘 → 풀어 보기 둘 → 풀기의 일곱 토막 | 실행할 때 `BACKUP_BARRIER_TTL_MS` 로 준다 | 사본 도구가 시작하지 않는다 |
+| 바뀐 줄 수를 원격이 답해 주나 | `node scripts/ops.mjs close --approved` 의 답이 `ok` 이고 `synced` 가 참인가 | 적을 곳 없음 | 스위치가 `contended` 로 끝난다 — 8 로 가지 않는다 |
+
+```bash
+# 시험 장부에서만. 셋째 문장이 일부러 틀린다 — 통째로 되돌려지면 r8 표가 남지 않는다.
+npx wrangler d1 execute shhh-db-staging --remote --command "CREATE TABLE r8 (x INTEGER); INSERT INTO r8 VALUES (1); SELECT json('not json');"
+npx wrangler d1 execute shhh-db-staging --remote --command "SELECT COUNT(*) AS left_behind FROM sqlite_master WHERE name = 'r8'"
+#    → 0 이면 증명됐다. 1 이면 증명 실패다: 표를 다시 짜지 않고, 사본 도구도 원격에서 돌리지 않는다(잠금과 이름 적기가 한 봉투다)
+```
+
+### 19-4. 방침 새 판에 들어갈 것
+
+새 판은 `node scripts/policies.mjs stamp` 로 만들고, 코드와 **같은 배포**에 싣거나 먼저 싣는다. 문장은 사용자가 확인한다.
+
+- [ ] 별명 — 지금 방침은 「직접 지으신 아무 말」이라 적는데, 이제 금칙어에 걸리는 별명은 저장되지 않는다(두 자리).
+- [ ] 제공자의 접근 열쇠를 잠가서 보관한다는 것 · 마지막 방문 날짜 · 왜(탈퇴할 때 제공자 연결을 끊으려고) · 언제 지우는지.
+      ⛔ `PROVIDER_TOKEN_KEY` 를 등록하는 순간 기존 회원의 것부터 저장되므로 **이 줄이 등록보다 먼저다.**
+- [ ] 본인확인 — 어느 회사에 무엇을 맡기고, 우리가 무엇을 요약 · 잠금으로만 남기는지. 회사를 고른 뒤에 쓴다(`APP-5`).
+- [ ] 이 탭에만 두는 손님 짝 열쇠 — 가입 화면이 그 값을 만들기 시작하는 회차에(결정23-나 · `APP-5`).
+
+### 19-5. 본관의 밀린 공사(차례 7)
+
+사본 도구는 **아직 못 쓴다** — 그 도구가 보는 울타리 표(`0006`)가 이 공사로 생긴다. 그래서 손으로 뜬다.
+
+```bash
+mkdir -p ~/shhh-backup && chmod 700 ~/shhh-backup        # ⛔ 저장소 밖이다. 단어장과 별명이 들어 있다
+npx wrangler d1 export shhh-db --remote --output ~/shhh-backup/main.sql
+# 풀어 본다 — 원격을 안 만지고 이 컴퓨터의 빈 장부에 싣는다
+node -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(":memory:");d.exec(require("node:fs").readFileSync(process.argv[1],"utf8"));for(const t of ["users","sessions","books","friendships","invite_codes"])console.log(t,d.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)' ~/shhh-backup/main.sql
+npx wrangler d1 execute shhh-db --remote --command "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM sessions) AS sessions, (SELECT COUNT(*) FROM books) AS books, (SELECT COUNT(*) FROM friendships) AS friendships, (SELECT COUNT(*) FROM invite_codes) AS invite_codes"
+```
+
+두 줄의 숫자가 **전부 같아야** 다음으로 간다. 그 뒤 하나씩 올리고, 각 절의 확인을 지나야 다음 파일로 간다:
+`migrations/0005_policy_events_and_signup_states.sql`(§6) → `migrations/0006_write_fence.sql`(§6-1) → `migrations/0007_account_suspension.sql`(§6-4).
+사본 파일은 차례 10 의 확인이 끝나면 지운다.
+
+### 19-6. 셔터 스위치 — 두 장부의 번호 맞추기(차례 8)
+
+```bash
+export BACKUP_MAIN_DB=shhh-db BACKUP_LEDGER_DB=shhh-ledger   # 연습 때는 끝에 -staging 을 붙인다. 기본값은 일부러 없다
+node scripts/ops.mjs status                 # 읽기만. 처음에는 synced:false 가 정상이다
+node scripts/ops.mjs close --approved       # 셔터를 내린다 — 두 장부의 번호가 같아진다
+node scripts/ops.mjs drain --approved       # 안에 남은 손님이 0 인지 보고 증거를 적는다
+node scripts/backup.mjs backup --dry-run    # 사본의 연습 — 멈춘 상태에서만 돈다. 원격에는 아무것도 안 남긴다
+node scripts/ops.mjs open --approved        # 다시 올린다. status 의 synced:true 를 확인한다
+node scripts/backup.mjs backup              # 진짜 사본 → verify --id <번호> → gate --id <번호> (§18-2)
+```
+
+- ⛔ **진짜 사본은 셔터를 다시 올린 뒤에 뜬다.** 사본 도구는 스스로 셔터를 내리고 · 비우고 · 끝나면 다시 올린다. 미리 내려 두면
+  `not_open` 으로 시작하지 않는다(⛔ 당시 사실: 이 절의 첫 판과 §18-2 는 내려 둔 채로 뜨라고 적었다 · 검토 24 를 확인하다 찾았다).
+- **비우지 않고 올려도 옛 요청이 새지 않는다** — 셔터를 내리고 올릴 때마다 번호가 오르고, 옛 번호를 든 요청의 문장은 주 장부에 한 줄도
+  닿지 않는다(`scripts/test-fence.mjs` 7). 그래서 `open` 은 비움을 요구하지 않는다: 요구하면 죽은 요청의 임차증 하나가 남았을 때
+  그것을 지우는 명령이 아직 없어(아래) 가게를 다시 열 수 없다.
+
+- ⛔ `--approved` 는 실수로 누르지 않게 하는 덮개일 뿐이다. 사용자의 승인은 치기 전에 따로 받는다.
+- **도중에 끊기면 같은 명령을 다시 친다** — 끊긴 전환을 마저 끝낸 뒤 원하는 상태로 간다.
+- ⛔ 남은 임차증을 지우는 명령은 이 도구에 없다. §6-3 의 절차는 19-3 의 첫 줄이 증명된 뒤에 도구를 넓혀서 한다.
+- **`status` 가 `orphan:true` 라고 하면** — 전환 표시만 적고 기록을 적기 전에 끊긴 것이다. 그 동안 계정 문은 전부 닫혀 있다(안전한 쪽).
+  정상 전환도 그 사이를 잠깐 지나므로 한 번 보고 풀지 않는다. 스위치 · 사본 · 표 다시 짜기를 돌린 창이 모두 끝났는지 **사람이 확인하고**,
+  5분 뒤 `status` 를 다시 쳐서 `pending` 글자가 **똑같을 때만** 그 글자를 그대로 넣어 푼다:
+
+```bash
+npx wrangler d1 execute shhh-ledger --remote --command "UPDATE maintenance SET pending_transition = NULL WHERE id = 1 AND pending_transition = '<pending 글자>' AND NOT EXISTS (SELECT 1 FROM transitions WHERE transition_id = '<pending 글자>')"
+```
+
+  그래도 살아 있던 전환의 표시를 풀었다면 두 장부의 번호가 어긋난 채 **계정 문이 닫혀 있다**(`synced:false`). 자료는 새지 않는다 —
+  하려던 명령(`close` 나 `open`)을 한 번 더 치면 다시 맞는다(`scripts/test-ops-race.mjs` 스위치-ㅂ 이 잰다).
+
+### 19-7. 본관에 새 칸 더하기(차례 9)
+
+⛔ 들어가는 조건 셋(규칙 [R-MIG-1]): ① 차례 7 이 끝났다 ② **따로** 받은 승인 ③ 차례 8 의 사본 둘이 풀어 보기까지 성공했다.
+
+```bash
+npx wrangler d1 execute shhh-db --remote --file migrations/0008_idv_and_provider_token.sql
+npx wrangler d1 execute shhh-db --remote --command "PRAGMA table_info(users)"               # → birthdate_enc · provider_token_enc 등 여섯 칸
+npx wrangler d1 execute shhh-db --remote --file migrations/0009_handoff_tickets_and_migration_fence.sql
+npx wrangler d1 execute shhh-db --remote --command "SELECT generation FROM migration_fence"  # → 0 한 줄
+npx wrangler d1 execute shhh-db --remote --file migrations/0011_idv_reverify_attempts.sql
+npx wrangler d1 execute shhh-db --remote --command "SELECT COUNT(*) AS n FROM idv_reverify_attempts"   # → 0
+npx wrangler d1 execute shhh-db --remote --file migrations/0012_account_leaving.sql
+npx wrangler d1 execute shhh-db --remote --command "SELECT COUNT(leaving_at) AS n FROM users"          # → 0
+```
+
+⚠️ `0008` 과 `0012` 는 두 번 돌리면 실패한다. 답을 못 받았으면 다시 치기 전에 확인 명령으로 칸이 있는지 본다.
+`0008` 이 칸은 더했는데 유일 인덱스에서 멈췄으면, 겹치는 값부터 센다 — `SELECT idv_subject_hmac, COUNT(*) FROM users WHERE idv_subject_hmac IS NOT NULL GROUP BY 1 HAVING COUNT(*) > 1`.
+
+### 19-8. 가입 표식 표 다시 짜기 `0010`
+
+이 공사는 폴더에 없다 — 잠금 없이 돌지 못하게 `scripts/rebuild.mjs` 안에 있다. 19-3 의 앞 두 값이 비어 있으면 시작하지 않는다.
+
+```bash
+node scripts/rebuild.mjs --backup <차례 8 의 사본 번호> --approved
+```
+
+⚠️ 이 공사가 끝나기 전에는 새 코드를 배포하지 않는다 — 새 코드의 계정 되살리기와 새 가입이 그 표의 새 칸을 쓴다.
+잠금이 남았으면 `node scripts/rebuild.mjs takeover --confirm` 으로 사람이 넘겨받는다.
+
+### 19-9. 되돌리기
+
+| 어디까지 갔나 | 쉬운 말 | 하는 일 |
+|---|---|---|
+| 차례 6 ~ 9 도중 | 공사는 되돌리지 않고 앞으로만 고친다 | 멈추고 알린다. 새 칸은 비어 있어서 옛 코드에 아무 영향이 없다 |
+| 차례 10 뒤 화면이 이상하다 | 확인된 옛 판을 새 배포로 다시 올린다 | §0 의 「롤백 대상과 방법」. 옛 판은 새 칸과 다시 짠 표 위에서도 돈다 |
+| 차례 10 뒤 자료가 이상하다 | 셔터부터 내린다 | `node scripts/ops.mjs close --approved` → 원인을 찾는다. ⛔ 사본으로 되돌리는 것은 여전히 금지다(§10) |
+
+⚠️ **옛 판으로 되돌려도 `LEDGER` 바인딩이 함께 빠진다** — 옛 판의 설정에는 그것이 없어서 계정 문이 전부 닫힌다. 안전한 쪽이지만
+회원은 그동안 로그인할 수 없다. 여는 채로 되돌리고 싶으면 새 판에서 고친 것을 앞으로 배포한다.

@@ -103,6 +103,26 @@ for (const provider of ENABLED_PROVIDERS) {
   assert.equal((await (await b.go("/book")).json()).me, mine[0].id, t(`${provider}: 다시 온 회원이 다른 계정이 됐다`));
 }
 assert.equal(users().length, 3, t("계정이 셋이 아니다"));
+// [R-ST-3] 로그인이냐 가입이냐는 **그 문의 회원번호가 우리에게 있나** 하나로 갈린다 — 다른 문에서 온 같은 번호는 처음 온 사람이다.
+{
+  who = "sub-kakao";
+  const b = browser();
+  await login(b, "naver");
+  assert.deepEqual([b.jar.has("shh_g"), b.jar.has("shh_s"), users().length], [true, false, 3], t("다른 제공자의 같은 번호를 우리 회원으로 읽었다"));
+}
+// [R-ACC-2] 탈퇴한 사람은 곧바로 다시 가입할 수 있고 새 회원이다 — 같은 제공자 · 같은 본인확인이 아무 데도 안 걸린다.
+{
+  const b = browser(), old = users().find((u) => u.provider === "kakao");
+  await login(b, "kakao");
+  assert.equal((await b.go("/me", { method: "DELETE" })).status, 200, t("탈퇴가 안 된다"));
+  await login(b, "kakao");
+  assert.ok(b.jar.has("shh_g") && !b.jar.has("shh_s"), t("탈퇴한 사람을 알아봤다"));
+  for (const [door, body] of [["human", { turnstile: "x" }], ["idv", { idv: "x" }], ["terms", { terms: true, age14: true, pv: POLICY_BUNDLE.pv }], ["finish", {}]])
+    assert.ok((await b.go("/signup/" + door, { method: "POST", body: { provider: "kakao", ...body } })).ok, t(`탈퇴한 사람의 재가입이 ${door} 에서 막혔다`));
+  const now = users().find((u) => u.provider === "kakao");
+  assert.ok(users().length === 3 && now.id !== old.id && now.idv_subject_hmac === old.idv_subject_hmac, t("다시 가입한 사람이 옛 회원이거나 본인확인이 다르다 — 위가 헛돈다"));
+  assert.deepEqual(await (await b.go("/book")).json().then((x) => x.me), now.id, t("다시 가입한 사람의 출입증이 아니다"));
+}
 // 표 이름을 적지 않고 두 장부의 모든 표를 읽는다 — 새 표가 생겨도 이 검사가 저절로 넓어진다.
 const stored = JSON.stringify([env.DB._db, env.LEDGER._db].map((db) => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
   .map(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all())));

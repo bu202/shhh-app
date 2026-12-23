@@ -1075,7 +1075,8 @@ ok("모순 5종 — 「확정 vs 대기」 · 「0건 vs 배포」 · 「폐쇄 
   const s3 = R(STAGE3);
   const maxT3 = Math.max(...[...s3.matchAll(/\bT(\d+)\b/g)].map((m) => +m[1]));
   // 위협 모델 표의 행 번호(`| **63** |`)가 위협 번호의 원본이다.
-  const maxThreat = Math.max(...[...s3.matchAll(/^\|\s*\*\*(\d+)\*\*\s*\|/gm)].map((m) => +m[1]));
+  // 제목이 「[갈래]」로 시작하는 줄은 설계가 미리 적은 위협이다(95 부터 · 2026-12-23 합침) — 재감사가 재현한 수에 넣지 않는다.
+  const maxThreat = Math.max(...[...s3.matchAll(/^\|\s*\*\*(\d+)\*\*\s*\|(?!\s*\*\*\[)/gm)].map((m) => +m[1]));
   // 재감사 결함은 위협 39 부터 이어져 있다(6판 §0-6 이 39 에서 시작한다).
   const FIRST_REAUDIT_THREAT = 39;
   const defects = maxThreat - FIRST_REAUDIT_THREAT + 1;
