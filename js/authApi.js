@@ -244,8 +244,6 @@ async function request(path, opts = {}) {
   return { ok: false, status: res.status, kind, data };
 }
 
-// 별명은 단어장과 **같은 레코드**에 산다. 저장할 곳이 하나뿐이라 시각 비교(LWW)도 한 번에 끝나고,
-// 별명만 따로 최신인 상태가 생기지 않는다.
 // 서버가 세는 단어장 버전. **기기 시계 대신** 이 값이 "누가 먼저 저장했나"를 정한다.
 // localStorage 에 두는 이유: 앱을 껐다 켜도 손에 든 버전이 남아야 첫 저장이 바로 409 가 안 난다.
 const VER_KEY = "shh-bookver";
@@ -274,16 +272,18 @@ const apiGetBook = () => request("/book");
 // `me` 를 같이 보낸다 — **이 탭이 자기를 누구라고 믿는지**다. 쿠키는 브라우저 전체가 공유하므로
 // 다른 탭이 계정을 바꾸면 이 요청도 새 계정의 쿠키로 나가는데, 그때 서버가 대조해 거절한다
 // (worker/index.js 의 PUT /book). 값이 빈 탭은 애초에 저장을 보내지 않는다(js/auth.js).
-const apiPutBook = async (words, name) => {
+const apiPutBook = async (words) => {
   const r = await request("/book", {
     method: "PUT",
-    body: JSON.stringify({ words, name, version: bookVersion(), me: authUid() }),
+    body: JSON.stringify({ words, version: bookVersion(), me: authUid() }),
   });
   // 성공이든 충돌이든 서버가 말한 번호는 사실이다. 낡은 요청의 응답이어도 받아 적는다 —
   // 버리면 다음 저장이 옛 번호로 나가 불필요한 충돌을 만든다. 되돌리지만 않으면 된다.
   advanceBookVersion(r.data && r.data.version);
   return r;
 };
+// 별명은 단어장과 **다른 문**이다. 금칙어에 걸린 별명이 단어 저장까지 막지 않게 하려고 갈랐다.
+const apiPutNickname = (name) => request("/me/nickname", { method: "PUT", body: JSON.stringify({ name, me: authUid() }) });
 const apiDeleteAccount = () => request("/me", { method: "DELETE" });
 // 로그아웃은 **서버에도** 알린다. 브라우저에서 토큰만 지우면 D1 의 세션 행은 만료일까지 더 살아서,
 // 한 번 샌 토큰이 로그아웃 뒤에도 그대로 쓰인다. 이 계정에 로그인한 기기가 전부 함께 끊긴다.

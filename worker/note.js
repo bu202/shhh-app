@@ -21,6 +21,10 @@ const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/
 export const NOTE_V = "n1";
 export const NOTE_TTL = 600e3;    // 10분 — 설계서 §25-3(`PWA3-95`)의 정해진 값
 export const NOTE_MAX = null;     // 크기 상한 — 실측 전 비어 있다(위 머리말)
+// 관문 6 · 7 이 쪽지에 더하는 글자(실측 229자 · 2026-12-23 진짜 브라우저). 더하는 칸은 전부 길이가 정해져 있다 —
+// 요약 · 여덟 자 생년월일의 암호문 · 시각 · 판 이름 둘. 판 이름이 길어지면 `test-signup-walk` 가 잡는다. 앞 관문은 이만큼 자리를 남긴다 —
+// 안 남기면 첫 쪽지는 상한 안인데 **돈 드는 본인확인을 마친 뒤** 넘쳐서, 그 가입 시도가 되돌릴 수 없이 소진된다.
+export const NOTE_GROWTH = 256;
 // 관문 번호 = 그 관문이 **낸** 쪽지의 단계. 관문 n 은 단계 n-1 의 쪽지만 받는다([R-SEAL-4]).
 // 4 = 처음 오신 분의 콜백 · 5 = 사람 확인 · 6 = 본인확인 · 7 = 약관 · 나이. 마지막 창구(8)는 7 만 받는다.
 export const STAGES = [4, 5, 6, 7];
@@ -74,7 +78,7 @@ export async function makeNote(env, provider, payload, { now = Date.now(), noteM
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: noteAad(env, provider, exp) },
     await noteKey(env), ENC.encode(JSON.stringify(body)));
   const out = `${NOTE_V}.${exp}.${b64u(nonce)}.${b64u(ct)}`;
-  if (out.length > noteMax) throw new Error("note too long");
+  if (out.length + (payload.s < 6 ? NOTE_GROWTH : 0) > noteMax) throw new Error("note too long");
   return out;
 }
 

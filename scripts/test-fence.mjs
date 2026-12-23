@@ -109,6 +109,8 @@ const CLASSIFIED = {
   "worker/api-version.js":   "앱 번호와 약속 지문 상수 — DB 를 만지지 않는다",
   "worker/app-contract.js":  "앱과의 약속 상수 — DB 를 만지지 않는다",
   "worker/leave.js":         "A-2 온라인 workload(cron) — 정리 크론이 감싼 env 를 넘기고 문장마다 fence 를 단다",
+  "worker/nickname.js":       "별명 금칙어 판정 — 순수 함수. DB 를 만지지 않는다",
+  "worker/nickname-words.js": "만들어진 금칙어 목록 — DB 를 만지지 않는다",
   "worker/note.js":          "A-1 온라인 workload(새 가입 길) — 부르는 쪽이 감싼 env 를 넘기고 문장마다 fence 를 단다",
 };
 

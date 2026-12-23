@@ -245,6 +245,14 @@ if (typeof document !== "undefined") {
       box.appendChild(p);
     }
     if (DATA.out.length) box.appendChild(section("보낸 요청 (수락 기다리는 중)", DATA.out, "out"));
+    // 별명 신고 경로([R-NICK-1]). 금칙어 목록은 언제나 늦어서, 남의 별명이 보이는 이 화면에 둔다.
+    // 받은 뒤 할 일은 docs/OPS_RUNBOOK.md 「별명 신고를 받았을 때」에 있다.
+    if (DATA.in.length || DATA.friends.length || DATA.out.length) {
+      const report = document.createElement("p");
+      report.className = "hint";
+      report.innerHTML = '불쾌한 별명은 <a href="mailto:privacy@withshhh.com">privacy@withshhh.com</a>으로 알려 주세요.';
+      box.appendChild(report);
+    }
 
     const invite = document.createElement("button");
     invite.className = "btn-primary"; invite.type = "button";

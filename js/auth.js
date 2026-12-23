@@ -27,8 +27,10 @@ const NAMES = { kakao: "카카오", naver: "네이버", google: "구글" };
 //   느는 일이다. 지금은 **지워진 단어가 되살아나는 쪽**을 고른다 — 되살아난 건 다시 지우면
 //   되지만 사라진 건 무엇이 사라졌는지조차 모른다. 실제로 문제가 되면 그때 스냅샷을 만든다.
 function syncPlan(remote, local, s = {}) {
-  const { dirty = true, base = 0, firstLogin = false, localName = "", accountChanged = false } = s;
+  const { dirty = true, base = 0, firstLogin = false, accountChanged = false } = s;
   const union = () => remote.words.concat(local.filter((w) => !remote.words.includes(w)));
+  // 별명은 언제나 서버 것이다. 저장이 끝난 뒤에만 이 기기에 적으므로(nameField) 여기서 더 새로울 수 없다 —
+  // 이 기기 것을 올리는 길을 두면 거절된 별명이나 다른 기기가 지운 별명이 되살아난다.
   if (!remote) return { action: "none" };                     // 오프라인 — 로컬을 그대로 둔다
   // 계정이 바뀌었으면 이 기기의 단어장은 **앞 계정 것**이다. 새 계정에 물려주지 않는다 —
   // 안 그러면 한 기기를 두 사람이 쓸 때 앞사람 단어장이 뒷사람 계정으로 올라간다.
@@ -37,14 +39,13 @@ function syncPlan(remote, local, s = {}) {
   if (accountChanged) return { action: "pull", words: remote.words, name: remote.name || "" };
   // 로그인 첫 순간만 무조건 합집합. 로그인 전에 담아둔 단어를 잃으면 안 되고,
   // 다른 기기에 있던 것도 가져와야 한다. 이때는 아직 "뺐다"는 뜻이 없으니 합집합이 안전하다.
-  // 별명도 같은 이유로: 이 기기에서 지은 별명이 있으면 그걸 쓰고, 없으면 계정에 있던 것.
-  if (firstLogin) return { action: "merge", words: union(), name: localName || remote.name || "" };
+  if (firstLogin) return { action: "merge", words: union(), name: remote.name || "" };
   // 이 기기에서 고친 적이 없다 → 서버가 진실이다. 시계를 볼 이유가 없다.
   if (!dirty) return { action: "pull", words: remote.words, name: remote.name || "" };
   // 고쳤고, 그 사이 서버는 그대로다 → 내 것을 올린다. 삭제도 이 길로 전파된다.
-  if (base === remote.version) return { action: "push", words: local, name: localName };
+  if (base === remote.version) return { action: "push", words: local, name: remote.name || "" };
   // 고쳤는데 서버도 움직였다 → **둘 다 고친 것**이다. 어느 쪽도 버리지 않는다.
-  return { action: "merge", words: union(), name: localName || remote.name || "" };
+  return { action: "merge", words: union(), name: remote.name || "" };
 }
 
 // ── 아래는 화면·부수효과 ────────────────────────────────────────────────
@@ -77,16 +78,18 @@ if (typeof document !== "undefined") {
   };
   const synced = () => localStorage.setItem(DIRTY_KEY, "0");
   const myName = () => localStorage.getItem(NAME_KEY) || "";
+  // 별명을 저장한 횟수. 동기화가 물어보고 답을 기다리는 사이에 별명을 바꿨으면 그 답의 별명은 옛것이다.
+  let nameSaves = 0;
 
   // 저장은 한 번에 하나만 날아간다. 겹쳐 보내면 서로 충돌을 만들고, 응답 순서가 뒤집혀
   // 어느 응답이 어느 편집의 것인지 알 수 없게 된다. 큐 길이는 1 — 밀린 저장이 몇 개든
   // 마지막 상태 한 번이면 같은 결과다.
   let inflight = null, queued = false;
-  function queuePush(words, name) {
+  function queuePush(words) {
     if (inflight) { queued = true; return inflight; }
-    inflight = pushBook(words, name).finally(() => {
+    inflight = pushBook(words).finally(() => {
       inflight = null;
-      if (queued) { queued = false; queuePush(BOOK, myName()); }
+      if (queued) { queued = false; queuePush(BOOK); }
     });
     return inflight;
   }
@@ -101,9 +104,9 @@ if (typeof document !== "undefined") {
   // ⚠️ **저장 완료 표시(synced)는 서버가 2xx 로 대답했을 때만** 세운다. 예전엔 재시도 결과를
   //    `if (again)` 으로 봤는데 충돌 응답도 객체라 참이었다 — 두 번째도 충돌인데(=저장 안 됨)
   //    "저장 끝"으로 적었고, 다음 동기화가 dirty:false 를 보고 로컬을 서버 것으로 덮었다.
-  async function pushBook(words, name) {
+  async function pushBook(words) {
     const rev = editRevision();
-    const r = await apiPutBook(words, name);
+    const r = await apiPutBook(words);
     // 성공. 다만 이 요청이 날아간 뒤에 **누가(어느 탭이든) 또 고쳤다면** 서버에 있는 건 그 편집 전 상태다.
     if (r.ok) { if (rev === editRevision()) synced(); return r; }
     // ⚠️ **계정이 바뀐 것을 기기 충돌로 오해하면 안 된다.** 둘 다 409 로 오지만 뜻이 정반대다:
@@ -120,12 +123,12 @@ if (typeof document !== "undefined") {
     const mine = BOOK.slice();
     const merged = server.concat(mine.filter((w) => !server.includes(w)));
     replaceBook(merged);
-    localStorage.setItem(NAME_KEY, name || (r.data && r.data.name) || "");
+    localStorage.setItem(NAME_KEY, (r.data && r.data.name) || "");
     touch();           // 합친 것도 이 기기의 편집이다 — 아직 서버에 없다
     const rev2 = editRevision();
     renderAll();
     // 버전은 apiPutBook 이 409 본문에서 이미 받아 뒀다 — 그래서 이번 저장은 통과할 수 있다.
-    const again = await apiPutBook(merged, name || (r.data && r.data.name) || "");
+    const again = await apiPutBook(merged);
     if (again.ok && rev2 === editRevision()) synced();
     toast(again.ok ? "다른 기기에서 담은 단어와 합쳤어요"
                    : "다른 기기 단어와 합쳤어요. 저장은 연결되면 다시 시도해요");
@@ -172,7 +175,7 @@ if (typeof document !== "undefined") {
     touch();
     if (!canPush()) return;   // dirty 는 남는다 — 잃는 것이 아니라 미루는 것이다
     clearTimeout(putTimer);
-    putTimer = setTimeout(() => queuePush(words, myName()), 800);
+    putTimer = setTimeout(() => queuePush(words), 800);
   });
 
   async function sync(firstLogin) {
@@ -184,6 +187,7 @@ if (typeof document !== "undefined") {
     // syncPlan 은 "서버 레코드 또는 null"만 안다(순수 함수라 HTTP 를 몰라야 한다).
     // 그래서 경계인 여기서 결과를 레코드로 바꾼다 — 실패는 전부 null = 오프라인 취급이고,
     // 그때 syncPlan 은 action:"none" 을 내어 **로컬을 건드리지 않는다**(가장 안전한 쪽).
+    const saves = nameSaves;
     const res = await apiGetBook();
     const remote = res.ok ? res.data : null;
     // ⚠️ 계정 판정은 **서버가 누구라고 대답한 뒤에** 한다. 예전엔 요청 전에 localStorage 의 옛
@@ -195,7 +199,7 @@ if (typeof document !== "undefined") {
     // 새 기기에서는 무료 벽에 걸린다. 오프라인(remote === null)이면 손대지 않는다 —
     // 연결이 안 된다고 프로를 끄면 지하철에서 벽이 다시 선다.
     if (remote && setEntitlement(remote.pro, remote.master)) renderAll();
-    const plan = syncPlan(remote, BOOK, { dirty: isDirty(), base, firstLogin, localName: myName(), accountChanged });
+    const plan = syncPlan(remote, BOOK, { dirty: isDirty(), base, firstLogin, accountChanged });
     if (plan.action === "none") return;   // 오프라인 — 아무것도 적지 않는다(계정 표시도)
     // 서버가 대답한 뒤에만 적는다. 오프라인에서 적어 두면 다음에 온라인으로 들어올 때
     // 계정이 안 바뀐 것으로 보여 앞 계정 단어장이 그대로 올라간다.
@@ -206,16 +210,17 @@ if (typeof document !== "undefined") {
     myAccount = nowUid;
     // 이제부터 손에 든 서버 버전은 방금 받은 것이다. push·merge 는 이 위에 얹는다.
     setBookVersion(remote.version);
+    if (saves === nameSaves || accountChanged) localStorage.setItem(NAME_KEY, plan.name);
     if (plan.action === "push") {
-      if (BOOK.length || myName()) await queuePush(BOOK, myName());
+      renderAll();     // 별명은 서버 것으로 바뀌었을 수 있다
+      if (BOOK.length || (remote.words || []).length) await queuePush(BOOK);
       else synced();   // 올릴 것이 없으면 그 자체로 서버와 같은 상태다
       return;
     }
-    localStorage.setItem(NAME_KEY, plan.name);
     replaceBook(plan.words);
     renderAll();   // 별명이 바뀌었을 수 있다
     if (plan.action === "pull") synced();                  // 서버 것을 그대로 받았다
-    else await queuePush(BOOK, myName());                  // merge 는 합친 결과를 서버에도 올린다
+    else await queuePush(BOOK);                            // merge 는 합친 결과를 서버에도 올린다
   }
 
   // ── 마이페이지 ──
@@ -513,14 +518,25 @@ if (typeof document !== "undefined") {
     wrap.appendChild(input);
     box.appendChild(wrap);
 
-    const save = () => {
+    // ⚠️ **서버가 받았다고 한 뒤에만** 이 기기에 적고 성공이라 말한다. 예전에는 먼저 「○○님으로 부를게요」를
+    //    띄우고 나중에 보냈다 — 거절되면 화면과 서버가 다른 이름을 알고 있었다.
+    // 저장하는 동안 칸을 잠근다. 두 번 보내면 늦게 온 답이 새 별명을 옛것으로 되돌린다.
+    const save = async () => {
       const v = input.value.trim().slice(0, 20);
-      if (v === myName()) return;
+      if (v === myName() || input.disabled) return;
+      if (!canPush()) { toast("별명을 저장하지 못했어요. 앱을 새로고침한 뒤 다시 해주세요."); return; }
+      input.disabled = true;
+      const r = await apiPutNickname(v);
+      input.disabled = false;
+      if (!r.ok) {
+        if (r.data && r.data.accountChanged) markMoved();
+        // 고른 말을 지우지 않는다 — 고쳐 쓰려는 사람이 처음부터 다시 치게 된다.
+        toast(r.data && (r.data.code === "nickname_rejected" || r.data.accountChanged) ? r.data.error
+          : "별명을 저장하지 못했어요. 잠시 뒤 다시 해주세요.");
+        return;
+      }
+      nameSaves++;
       localStorage.setItem(NAME_KEY, v);
-      // 별명은 단어장과 같은 레코드라 시각도 같이 올린다 — 안 올리면 다음 동기화에서
-      // 서버가 더 새것으로 판정돼 방금 지은 별명이 되돌아간다.
-      touch();
-      queuePush(BOOK, v);
       // 화면을 다시 그리지 않는다. 지금 이 입력칸을 부수는 짓이고, 목록엔 별명이 안 쓰인다.
       // 바뀌는 건 헤더 부제 한 줄뿐이라 그것만 갈아끼운다.
       const el = document.getElementById("screen-sub");

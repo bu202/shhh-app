@@ -437,7 +437,7 @@ function failOn(db, needle) {
   //      · `last_login_at` · `leaving_at`(탈퇴가 시작된 때) — 앱이 만든 시각. · `provider_token_enc` · `provider_token_key_version` — 탈퇴 때 연결을
   //        끊으려고 맡아 두는 제공자 열쇠의 **암호화한 값**과 그 판(설계서 §5-3 ㄱ).
   //      ⛔ 이름 · 전화번호 · 이메일 칸은 여전히 없다. 본인확인 응답의 이름 · 전화번호가 저장되지 않는지는
-  //         그 응답을 받는 코드가 생기는 묶음 4 에서 아래 c 를 넓혀 잰다(T91 넓히기).
+  //         `scripts/test-signup-walk.mjs` 가 가입을 끝까지 걸으며 잰다(T91 넓히기 · 2026-12-23).
   assert.deepEqual(cols.sort(),
     ["birthdate_enc", "created_at", "id", "idv_key_version", "idv_subject_hmac", "last_login_at", "leaving_at", "provider",
      "provider_subject", "provider_token_enc", "provider_token_key_version", "session_version", "suspended_at"],

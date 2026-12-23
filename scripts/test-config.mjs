@@ -15,7 +15,7 @@
 //    설정과 문서에 다 적혀 있는가」만 본다.
 
 import assert from "node:assert";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 
 const R = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
 const has = (f) => existsSync(new URL("../" + f, import.meta.url));
@@ -34,6 +34,14 @@ const RUNBOOK = "docs/OPS_RUNBOOK.md";
 // OAuth 재승인 순서서. **`/api/ready` 200 을 만드는 순서를 적은 문서**라, 코드가 요구하는
 // 이름이 하나라도 빠지면 그 순서만 밟은 사람은 200 을 못 본다(2026-08-25 · 결함 D).
 const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
+
+// ══ 0. 시험 파일이 전부 `npm test` 목록에 있나 ══════════════════════════
+// 2026-12-23: 새 시험(test-leave)이 목록에서 빠져 CI 가 한 번도 돌리지 않는 채로 커밋됐다. 파일이 원본이다.
+{
+  const listed = JSON.parse(R("package.json")).scripts.test.match(/^for t in ([a-z0-9 -]+); do/)[1].split(" ").sort();
+  const files = readdirSync(new URL(".", import.meta.url)).map((f) => (f.match(/^test-(.+)\.mjs$/) || [])[1]).filter(Boolean).sort();
+  assert.deepEqual(listed, files, t("npm test 목록과 scripts/test-*.mjs 가 다르다 — CI 가 안 도는 시험이 생긴다"));
+}
 
 // ══ 1. 설정이 가리키는 파일이 실제로 있나 ════════════════════════════════
 // 없는 파일을 가리키는 설정은 다음 사람에게 「어딘가 다른 설정이 있다」는 착각을 만든다.

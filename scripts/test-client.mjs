@@ -1726,6 +1726,78 @@ await T("down → 401: 옛 친구·초대 데이터가 되살아나지 않는다
   });
 }
 
+// ══ 별명 — 서버가 받았다고 한 뒤에만 이 기기에 적는다([R-NICK-1] · `PWA3-33` 가) ══════
+{
+  const nick = async (reply, value = "콩이", store = {}) => {
+    const c = await boot({ store: { ...LOGGED_IN(), ...store } });
+    const field = walk(c.document.getElementById("settings")).find((e) => e.id === "nickname");
+    assert.ok(field, "별명 칸이 없다");
+    c.setRoutes((m, p) => (p === "/me/nickname" ? reply : defaultRoutes(m, p)));
+    const before = c.calls.length;
+    c.TOASTS.length = 0;
+    field.value = value;
+    const wait = field.handlers.change[0]();
+    const locked = field.disabled;
+    field.handlers.change[0]();                    // 답을 기다리는 동안 또 눌러도 한 번만 간다
+    await wait; await tick();
+    return { c, field, locked, sent: c.calls.slice(before) };
+  };
+  await T("별명 저장 — 새 문으로 한 번만 가고, 답이 온 뒤에 적고 말한다", async () => {
+    const { c, field, locked, sent } = await nick({ status: 200, body: { ok: true, name: "콩이" } });
+    assert.deepEqual(sent.map((x) => [x.method, x.path, JSON.parse(x.body)]), [["PUT", "/me/nickname", { name: "콩이", me: "u1" }]],
+      "별명 저장이 새 문 한 번이 아니다");
+    assert.deepEqual([locked, field.disabled], [true, false], "기다리는 동안 칸을 안 잠갔거나 끝나고 안 풀었다");
+    assert.equal(c.store["shh-name"], "콩이", "저장됐는데 이 기기에 안 적었다");
+    assert.deepEqual(c.TOASTS, ["콩이님으로 부를게요"]);
+    assert.equal(c.store["shh-dirty"], "0", "별명 저장이 단어장을 고친 것으로 표시했다");
+  });
+  for (const [label, reply, say] of [
+    ["금칙어", { status: 400, body: { error: "그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요", code: "nickname_rejected" } }, "그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요"],
+    ["오프라인", { throw: true }, "별명을 저장하지 못했어요. 잠시 뒤 다시 해주세요."],
+    ["500", { status: 500, body: { error: "x" } }, "별명을 저장하지 못했어요. 잠시 뒤 다시 해주세요."]]) {
+    await T(`별명 저장 ${label} — 옛 별명을 지키고 성공이라 말하지 않는다`, async () => {
+      const { c, field } = await nick(reply, "콩이");
+      assert.equal(c.store["shh-name"] || "", "", "거절됐는데 이 기기에 적었다");
+      assert.deepEqual(c.TOASTS, [say]);
+      assert.deepEqual([field.value, field.disabled], ["콩이", false], "고쳐 쓰려던 말을 지웠거나 칸을 잠근 채 뒀다");
+    });
+  }
+  await T("별명 저장 중 다른 계정이면 그 뒤 단어 저장도 멈춘다", async () => {
+    const { c } = await nick({ status: 409, body: { error: "다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요", accountChanged: true } });
+    assert.deepEqual(c.TOASTS, ["다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요"]);
+    const n = c.calls.length;
+    c.fireOnline(); await tick();
+    assert.ok(!c.calls.slice(n).some((x) => x.method === "PUT"), "계정이 바뀐 걸 알고도 저장을 보냈다");
+  });
+  await T("단어장 저장에는 별명을 싣지 않고, 서버의 별명이 이 기기 것을 이긴다", async () => {
+    const c = await boot({ store: { ...LOGGED_IN(), "shh-dirty": "1", "shh-name": "옛별명" },
+      routes: (m, p) => (p === "/book" && m === "GET" ? { status: 200, body: { ...BOOK_OK, words: ["사랑"], name: "새별명" } }
+        : p === "/book" ? { status: 200, body: { words: [], version: 4 } } : defaultRoutes(m, p)) });
+    await tick();
+    const put = c.calls.find((x) => x.method === "PUT" && x.path === "/book");
+    assert.ok(put && !("name" in JSON.parse(put.body)), "단어장 저장에 별명을 실었거나 저장이 안 갔다");
+    assert.equal(c.store["shh-name"], "새별명", "다른 기기에서 바꾼 별명이 안 왔다");
+  });
+  await T("동기화 답을 기다리는 사이 바꾼 별명을 늦게 온 옛 답이 되돌리지 않는다", async () => {
+    let free; const held = new Promise((r) => { free = r; });
+    const c = loadClient({ store: LOGGED_IN(), routes: async (m, p) => {
+      if (p === "/book" && m === "GET") { await held; return { status: 200, body: { ...BOOK_OK, name: "옛별명" } }; }
+      return p === "/me/nickname" ? { status: 200, body: { ok: true, name: "콩이" } } : defaultRoutes(m, p);
+    } });
+    const ready = (async () => { for (const fn of c.HOOKS.ready) await fn(); })();
+    await tick(20);
+    assert.ok(c.calls.some((x) => x.method === "GET" && x.path === "/book"), "동기화가 안 시작됐다 — 아래가 헛돈다");
+    const field = walk(c.document.getElementById("settings")).find((e) => e.id === "nickname");
+    field.value = "콩이"; await field.handlers.change[0]();
+    free(); await ready; await tick(20);
+    assert.equal(c.store["shh-name"], "콩이", "늦게 온 옛 답이 새 별명을 되돌렸다");
+  });
+  await T("친구 화면에 별명 신고 경로가 보인다", async () => {
+    const c = await boot(); const box = openFriends(c); await tick();
+    assert.ok(allText(box).includes("privacy@withshhh.com"), "신고 경로가 없다");
+  });
+}
+
 const failed = RESULTS.filter((r) => !r[0]);
 for (const [pass, name, why] of RESULTS) if (!pass) console.log(`  ✗ ${name}\n      ${why}`);
 if (failed.length) {

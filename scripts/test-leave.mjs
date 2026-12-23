@@ -271,7 +271,7 @@ for (const [name, [spec, want]] of Object.entries(CASES)) {
 // ══ 142 · 142b · 142c. 라우트 표의 문을 **전부** 두드린다 ══════════════════════
 {
   const PATHS = (uid) => [["/health"], ["/ready"], ["/policies"], ["/login/kakao"], ["/signup/human"], ["/signup/idv"], ["/signup/terms"], ["/signup/finish"],
-    ["/cb/kakao"], ["/app/return"], ["/app/session"], ["/session"], ["/book"], ["/me"], ["/me/export"], ["/me/suspend"], ["/me/resume"],
+    ["/cb/kakao"], ["/app/return"], ["/app/session"], ["/session"], ["/book"], ["/me"], ["/me/nickname"], ["/me/export"], ["/me/suspend"], ["/me/resume"],
     ["/friends"], ["/friends/code/ensure"], ["/friends/code"], [`/friends/${uid}/book`], [`/friends/${uid}`]].flat();
   const doors = (uid) => {
     const out = [], left = new Set(routeTable().map((r) => r.src));

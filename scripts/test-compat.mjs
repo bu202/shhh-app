@@ -414,6 +414,9 @@ const TXN_HASH = createHash("sha256").update(TXN_RAW).digest("base64url");
   // 묶음 6(2026-12-23): 나가는 중의 답 자리 둘(탈퇴 · 재개). 재개가 한 묶음이 되어([R-RES-1]) 그 409 갈래는 없다.
   add('503|"탈퇴가 아직 끝나지 않았어요"|error'); add('503|"탈퇴가 아직 끝나지 않았어요"|error');
   drop('409|"로그인 상태가 바뀌었어요. 다시 로그인해 주세요"|error,raced');
+  // 별명 창구([R-NICK-1]): 새 문의 답 자리 셋과, 단어장 저장이 별명 칸을 거절하는 자리 하나.
+  for (const k of ['409|"다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요"|accountChanged,error', '400|"형식이 올바르지 않아요"|error',
+    '400|"형식이 올바르지 않아요"|error', '400|"그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요"|error']) add(k);
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

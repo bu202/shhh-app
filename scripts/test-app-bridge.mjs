@@ -338,7 +338,7 @@ async function ticket(env, subject = "m1") {
   const x = await ticket(env);
   assert.equal(shape(await redeem(env, x.rc, x.verifier)), shape(web), t("앱의 세션 쿠키가 웹과 다르다"));
   // 앱 번호는 인증이 아니다 — 세션을 요구하는 문마다 세션 없이는 401, 출처 없는 상태 변경은 403.
-  const doors = [["DELETE", "/session"], ["GET", "/book"], ["PUT", "/book"], ["GET", "/me"], ["PUT", "/me"], ["DELETE", "/me"], ["GET", "/me/export"],
+  const doors = [["DELETE", "/session"], ["GET", "/book"], ["PUT", "/book"], ["GET", "/me"], ["PUT", "/me"], ["DELETE", "/me"], ["PUT", "/me/nickname"], ["GET", "/me/export"],
     ["POST", "/me/suspend"], ["GET", "/friends"], ["POST", "/friends"], ["POST", "/friends/code"], ["POST", "/friends/code/ensure"],
     ["GET", "/friends/x/book"], ["PUT", "/friends/x"], ["DELETE", "/friends/x"]];
   assert.equal(doors.filter(([m, p]) => routeFor(m, p).auth).length, authRoutes().length, t(`세션을 요구하는 문 ${authRoutes().length}개를 다 적지 않았다`));

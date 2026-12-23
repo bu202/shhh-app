@@ -17,7 +17,7 @@ const { syncPlan } = new Function(`${src}\n; return { syncPlan };`)();
 // 아래 단언들이 실제로 깨지도록.
 const R = (words, version, name = "") => ({ words, version, name, updated: 9e15 });
 const P = (o) => syncPlan(R(o.rw || [], o.rv ?? 0, o.rn), o.lw || [], {
-  dirty: o.dirty, base: o.base, firstLogin: o.first, localName: o.ln, accountChanged: o.swap,
+  dirty: o.dirty, base: o.base, firstLogin: o.first, accountChanged: o.swap,
 });
 
 // 1. 오프라인(서버 응답 없음) — 로컬을 절대 건드리지 않는다.
@@ -58,21 +58,15 @@ assert.deepEqual(future.words, ["서버가 새로 담은 말"], "옛 로컬이 �
 assert.equal(syncPlan(R(["서버"], 3), ["내 것"], { base: 3 }).action, "push",
   "dirty 기본값이 false 로 떨어졌다");
 
-// ── 별명 ── 단어장과 같은 레코드라 같은 판정을 따라야 한다.
-// 따로 판정하면 "단어는 새것인데 별명은 옛것"인 반쪽 상태가 생긴다.
-
-// 9. 서버 것을 받을 때는 별명도 서버 것.
-assert.deepEqual(P({ rw: ["가"], rv: 4, rn: "달", lw: ["나"], dirty: false, base: 1, ln: "별" }),
-                 { action: "pull", words: ["가"], name: "달" });
-// 10. 내 것을 올릴 때는 방금 지은 별명 — 안 그러면 별명이 저장 직후 되돌아간다.
-assert.deepEqual(P({ rw: ["가"], rv: 4, rn: "달", lw: ["가"], dirty: true, base: 4, ln: "별" }),
-                 { action: "push", words: ["가"], name: "별" });
-// 11. 첫 로그인: 이 기기에서 지은 별명이 있으면 그걸, 없으면 계정에 있던 것(폰을 바꾼 경우).
-assert.equal(P({ rn: "달", first: true, ln: "별" }).name, "별");
-assert.equal(P({ rn: "달", first: true, ln: "" }).name, "달");
-// 12. 양쪽 다 없으면 빈 문자열. undefined 가 새면 화면에 "undefined님"이 뜬다.
-assert.equal(P({ first: true, ln: "" }).name, "");
-assert.equal(P({ rv: 9, dirty: false, base: 0, ln: "" }).name, "");
+// ── 별명 ── 단어장과 **다른 문**이다(`PWA3-33` 가). 저장이 끝난 뒤에만 기기에 적으므로 언제나 서버 것이 이긴다.
+// 9 ~ 12. 네 갈래(받기 · 올리기 · 첫 로그인 · 둘 다 고침) 전부 — 이 기기 것을 이기게 두면 거절된 별명이나
+//         다른 기기가 지운 별명이 되살아난다. 없으면 빈 문자열이다(undefined 가 새면 "undefined님"이 뜬다).
+for (const [o, action] of [[{ dirty: false, base: 1 }, "pull"], [{ dirty: true, base: 4 }, "push"],
+                           [{ first: true }, "merge"], [{ dirty: true, base: 1 }, "merge"]]) {
+  const p = P({ rw: ["가"], rv: 4, rn: "달", lw: ["나"], ...o });
+  assert.deepEqual([p.action, p.name], [action, "달"], `별명이 서버 것이 아니다: ${action}`);
+  assert.equal(P({ rw: ["가"], rv: 4, lw: ["나"], ...o }).name, "", `서버에 별명이 없는데 빈 문자열이 아니다: ${action}`);
+}
 
 // ── 계정 교체 ──
 // 13. 계정이 바뀌면 이 기기의 단어장을 **새 계정에 물려주지 않는다.**

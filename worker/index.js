@@ -41,6 +41,7 @@ import {
   GUEST_HASH_RE, gate4Open, noteKeyOk, providerKeyBytes, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
 } from "./note.js";
 import { liveJob, jobAlertCount } from "./leave.js";
+import { NICKNAME_MAX, nicknameBlocked } from "./nickname.js";
 import {
   deletionMark, DELETION_KEY_VERSION, readMode, ledgerAnswers, drainState,
   acquireLease, leaseAlive, releaseLease, LEASE_MODES_REQUEST,
@@ -192,6 +193,7 @@ export const ERROR_CODES = Object.freeze({
   "로그인 상태가 바뀌었어요. 다시 로그인해 주세요": "session_stale",
   "다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요": "account_changed",
   "형식이 올바르지 않아요": "bad_format",
+  "그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요": "nickname_rejected",
   "다른 기기에서 먼저 저장했어요": "version_conflict",
   "지금은 계정을 지울 수 없어요. 잠시 뒤에 다시 시도해 주세요": "delete_unavailable",
   "계정을 지우지 못했어요. 다시 시도해 주세요": "delete_failed",
@@ -1794,6 +1796,7 @@ const ROUTES = [
   [/^\/me$/, ["GET"], true, "read", true, "header"],
   [/^\/me$/, ["PUT", "DELETE"], true, "write", true, "header"],
   // 개인정보 열람 — **자기 계정만.** 세션의 uid 만 쓰고 입력에서 uid 를 받지 않는다.
+  [/^\/me\/nickname$/, ["PUT"], true, "write", true, "header"],
   [/^\/me\/export$/, ["GET"], true, "read", true, "header"],
   // 처리정지. 로그아웃(`DELETE /session`)과 **다른 라우트다** — 같은 자리에 두면 화면도
   // 문서도 둘을 같은 것으로 쓰게 된다(그게 이번에 고친 그 결함이다).
@@ -2961,9 +2964,9 @@ async function route(req, env, rc) {
           ? body.words.filter((w) => typeof w === "string" && w.length <= 100).slice(0, 500)
           : null;
         if (!words) return json(env, req, { error: "형식이 올바르지 않아요" }, 400);
-        // 별명은 **사용자가 지어 넣는 말**이지 제공자에게 받은 이름이 아니다. 그래서 아무 말이나 될 수
-        // 있고, 그만큼 길이만 막으면 된다. 빈 문자열은 "지웠다"는 뜻이라 그대로 저장한다.
-        const name = typeof (body && body.name) === "string" ? body.name.trim().slice(0, 20) : "";
+        // 별명은 이 문으로 안 받는다 — `PUT /me/nickname` 하나로만 바뀐다(`PWA3-33a` 가 · [R-NICK-1]).
+        // 조용히 버리지 않고 거절한다: 보냈는데 안 바뀌는 칸은 보낸 쪽이 실패를 못 알아챈다.
+        if (Object.hasOwn(body, "name")) return json(env, req, { error: "형식이 올바르지 않아요" }, 400);
 
         // ── 버전 확인 ──
         // 전에는 무조건 덮어썼고, 어느 쪽이 새것인지는 **기기 시계**가 정했다(앱의 syncPlan 이
@@ -2985,15 +2988,15 @@ async function route(req, env, rc) {
         // ⚠️ `WHERE version = ?` 을 조건에 넣는다. 위에서 읽고 여기서 쓰는 사이에 다른 기기가
         //    먼저 저장하면 위 검사만으로는 못 막는다 — 조건을 문장 안에 넣어야 원자적이다.
         const upd = await env.DB.prepare(
-          `INSERT INTO books (user_id, words, nickname, version, updated_at)
-           SELECT ?1, ?2, ?3, 1, ?4 WHERE {FENCE}
-           ON CONFLICT (user_id) DO UPDATE SET words = ?2, nickname = ?3,
-             version = books.version + 1, updated_at = ?4 WHERE books.version = ?5 AND {FENCE}`)
-          .bind(uid, JSON.stringify(words), name, updated, now).run();
+          `INSERT INTO books (user_id, words, version, updated_at)
+           SELECT ?1, ?2, 1, ?3 WHERE {FENCE}
+           ON CONFLICT (user_id) DO UPDATE SET words = ?2,
+             version = books.version + 1, updated_at = ?3 WHERE books.version = ?4 AND {FENCE}`)
+          .bind(uid, JSON.stringify(words), updated, now).run();
         if (!upd.meta || upd.meta.changes === 0)
           return json(env, req, { error: "다른 기기에서 먼저 저장했어요", conflict: true,
                                   ...(await getBook(env, uid)), pro, master }, 409);
-        return json(env, req, { words, name, updated, version: now + 1, pro, master });
+        return json(env, req, { words, updated, version: now + 1, pro, master });
       }
       // 탈퇴. **한 문장이면 끝난다** — users 를 지우면 sessions·books·friendships·invite_codes 가
       // 외래키 CASCADE 로 같이 사라진다. KV 시절엔 6번의 개별 삭제였고 중간에 죽으면 반쯤 지워진
@@ -3088,6 +3091,26 @@ async function route(req, env, rc) {
         r.headers.append("Set-Cookie", clearCookie());
         return r;
       }
+    }
+
+    // ── 3-0. 별명 — **별명이 바뀌는 문은 여기 하나다**([R-NICK-1] · `PWA3-33` 가) ──
+    // 별명은 사용자가 지어 넣는 말이지 제공자에게 받은 이름이 아니다. 빈 문자열은 「지웠다」다.
+    // 단어장의 판 번호 · 저장 시각은 건드리지 않는다 — 올리면 이름만 바꾼 사람의 다른 기기가 「먼저 저장했어요」로
+    // 부딪혀 지운 단어가 되살아난다. 단어장이 아직 없으면 판 번호 0 인 빈 행을 만든다(첫 저장이 0 을 보내 통한다).
+    if (path === "/me/nickname" && req.method === "PUT") {
+      const body = await readBody(req);
+      if (typeof (body && body.me) === "string" && body.me && body.me !== uid)
+        return json(env, req, { error: "다른 계정으로 로그인돼 있어요. 앱을 새로고침해 주세요",
+                                accountChanged: true }, 409);
+      if (typeof (body && body.name) !== "string") return json(env, req, { error: "형식이 올바르지 않아요" }, 400);
+      const name = body.name.trim().slice(0, NICKNAME_MAX);
+      if (nicknameBlocked(name))
+        return json(env, req, { error: "그 별명은 쓸 수 없어요. 다른 별명을 골라 주세요" }, 400);
+      await env.DB.prepare(
+        `INSERT INTO books (user_id, words, nickname, version, updated_at)
+         SELECT ?1, '[]', ?2, 0, 0 WHERE {FENCE}
+         ON CONFLICT (user_id) DO UPDATE SET nickname = ?2 WHERE {FENCE}`).bind(uid, name).run();
+      return json(env, req, { ok: true, name });
     }
 
     // ── 3-1. 개인정보 열람(내려받기) ──

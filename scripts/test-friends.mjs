@@ -101,8 +101,10 @@ const call = async (env, token, path, method = "GET", body, extra = {}) => {
         C = await signUp(env, "kakao", "3333");
   const c = (t, p, m, b) => call(env, t, p, m, b);
 
-  await c(A.token, "/book", "PUT", { words: ["사랑", "보고싶다"], name: "가" });
-  await c(B.token, "/book", "PUT", { words: ["고맙다"], name: "나" });
+  await c(A.token, "/book", "PUT", { words: ["사랑", "보고싶다"] });
+  await c(B.token, "/book", "PUT", { words: ["고맙다"] });
+  await c(A.token, "/me/nickname", "PUT", { name: "가" });
+  await c(B.token, "/me/nickname", "PUT", { name: "나" });
 
   // 1. 로그인 없이는 아무것도 안 된다.
   assert.equal((await c(null, "/friends")).status, 401);
@@ -243,7 +245,7 @@ function befriend(env, a, b, status = "accepted") {
   assert.equal((await get(nobody.token)).pro, false, "마스터가 아닌데 프로가 켜졌다");
 
   // 19. pro 는 **저장되지 않는다.** 굳으면 목록에서 빼도 옛 레코드가 계속 프로라고 말한다.
-  await call(env, boss.token, "/book", "PUT", { words: ["사랑"], name: "", version: 0 });
+  await call(env, boss.token, "/book", "PUT", { words: ["사랑"], version: 0 });
   const cols = env.DB._db.prepare("SELECT * FROM books WHERE user_id = ?").get(boss.uid);
   assert.ok(!("pro" in cols) && !("master" in cols), "pro/master 가 DB 에 저장됐다");
   delete env.MASTER_UIDS;
@@ -300,7 +302,7 @@ function befriend(env, a, b, status = "accepted") {
     "JSON 이 아닌 본문이 통과했다");
 
   // 28. 로그아웃은 **이 계정의 모든 기기**를 끊고, 남의 세션은 안 건드린다.
-  await c(A.token, "/book", "PUT", { words: ["사랑"], name: "가", version: 0 });
+  await c(A.token, "/book", "PUT", { words: ["사랑"], version: 0 });
   const out = await c(A.token, "/session", "DELETE");
   assert.equal(out.status, 200);
   assert.match(out.headers.get("Set-Cookie") || "", /shh_s=;.*Max-Age=0/, "로그아웃이 쿠키를 안 지운다");
@@ -571,7 +573,7 @@ function befriend(env, a, b, status = "accepted") {
 {
   const env = makeEnv();
   const A = await signUp(env, "kakao", "A");
-  await call(env, A.token, "/book", "PUT", { words: ["사랑"], name: "", version: 0 });
+  await call(env, A.token, "/book", "PUT", { words: ["사랑"], version: 0 });
 
   // 40. 낯선 Origin 의 상태 변경은 막는다.
   for (const bad of ["https://evil.example", "http://localhost:8000"])
@@ -599,8 +601,10 @@ function befriend(env, a, b, status = "accepted") {
   const seen = [];
   const rec = async (...a) => { const r = await call(env, ...a); seen.push(JSON.stringify(r.body)); return r; };
 
-  await rec(A.token, "/book", "PUT", { words: ["사랑"], name: "가", version: 0 });
-  await rec(B.token, "/book", "PUT", { words: ["고맙다"], name: "나", version: 0 });
+  await rec(A.token, "/book", "PUT", { words: ["사랑"], version: 0 });
+  await rec(B.token, "/book", "PUT", { words: ["고맙다"], version: 0 });
+  await rec(A.token, "/me/nickname", "PUT", { name: "가" });
+  await rec(B.token, "/me/nickname", "PUT", { name: "나" });
   const codeA = (await rec(A.token, "/friends/code/ensure", "POST")).body.code;
   await rec(B.token, "/friends", "POST", { code: codeA });
   await rec(A.token, "/friends");
@@ -701,15 +705,15 @@ function befriend(env, a, b, status = "accepted") {
 
   // 54. 처음엔 버전 0. 레코드가 없으면 버전 없이도 저장된다(첫 저장을 막으면 아무도 시작 못 한다).
   assert.equal((await c(A.token)).body.version, 0, "빈 단어장의 버전이 0 이 아니다");
-  const first = await c(A.token, "PUT", { words: ["사랑"], name: "가" });
+  const first = await c(A.token, "PUT", { words: ["사랑"] });
   assert.equal(first.status, 200, "첫 저장이 막혔다");
   assert.equal(first.body.version, 1, "저장했는데 버전이 안 올랐다");
 
   // 55. **레코드가 있는데 버전을 안 보내면 거절한다.** 안 그러면 옛 앱이 버전을 빼는 것만으로
   //     이 방어가 통째로 무효가 된다.
-  assert.equal((await c(tablet, "PUT", { words: ["뺏기"], name: "" })).status, 409, "버전 없는 덮어쓰기가 통과했다");
+  assert.equal((await c(tablet, "PUT", { words: ["뺏기"] })).status, 409, "버전 없는 덮어쓰기가 통과했다");
   // 56. 손에 든 버전이 옛것이면 409 + **현재 레코드를 같이 준다**(앱이 합칠 수 있도록).
-  const stale = await c(tablet, "PUT", { words: ["고맙다"], name: "나", version: 0 });
+  const stale = await c(tablet, "PUT", { words: ["고맙다"], version: 0 });
   assert.equal(stale.status, 409, "옛 버전으로 덮어쓰기가 통과했다");
   assert.deepEqual(stale.body.words, ["사랑"], "409 인데 현재 단어장을 안 준다 — 앱이 합칠 수가 없다");
   assert.equal(stale.body.version, 1, "409 인데 현재 버전을 안 준다");
@@ -717,7 +721,7 @@ function befriend(env, a, b, status = "accepted") {
   // 57. 저장은 실제로 안 됐다. 상태 코드만 보면 "거절했지만 이미 썼다"를 놓친다.
   assert.deepEqual((await c(A.token)).body.words, ["사랑"], "409 를 내면서 덮어썼다");
   // 58. 받은 버전으로 다시 보내면 통과하고 버전이 오른다.
-  const ok2 = await c(tablet, "PUT", { words: ["사랑", "고맙다"], name: "나", version: 1 });
+  const ok2 = await c(tablet, "PUT", { words: ["사랑", "고맙다"], version: 1 });
   assert.equal(ok2.status, 200, "맞는 버전인데 거절됐다");
   assert.equal(ok2.body.version, 2);
   // 59. **기기 시계는 판정에 쓰이지 않는다.** 1년 미래 시각을 실어도 옛 버전이면 거절된다.
@@ -1091,7 +1095,7 @@ function befriend(env, a, b, status = "accepted") {
   const C = await signUp(env4, "kakao", "C");
   env4.RL = { limit: () => { throw new Error("binding down"); } };
   const w0 = env4.LEDGER._db.prepare("SELECT total_changes() AS n").get().n;
-  const r4 = await call(env4, C.token, "/book", "PUT", { words: ["사랑"], name: "" });
+  const r4 = await call(env4, C.token, "/book", "PUT", { words: ["사랑"] });
   assert.equal(r4.status, 503, `리미터가 고장 났는데 응답이 ${r4.status} 다 — 셀 수 없으면 열지 않는다`);
   assert.equal(env4.LEDGER._db.prepare("SELECT total_changes() AS n").get().n, w0,
     "고장 난 리미터가 막으면서 ledger 에 썼다 — 사전 거름이 게이트보다 뒤에 있다");
@@ -1103,7 +1107,7 @@ function befriend(env, a, b, status = "accepted") {
   const D = await signUp(env5, "kakao", "D");
   let ver = 0;
   for (let i = 0; i < 60; i++) {
-    const r = await call(env5, D.token, "/book", "PUT", { words: ["사랑", "손짓" + i], name: "", version: ver });
+    const r = await call(env5, D.token, "/book", "PUT", { words: ["사랑", "손짓" + i], version: ver });
     assert.equal(r.status, 200, `정상 자동저장 ${i + 1}번째가 막혔다(${r.status})`);
     ver = r.body.version;
   }
@@ -1120,11 +1124,11 @@ function befriend(env, a, b, status = "accepted") {
   const A = await signUp(env, "kakao", "tabA"), B = await signUp(env, "kakao", "tabB");
 
   // B 계정에 원래 단어장이 있다. 이게 A 의 것으로 덮이면 안 된다.
-  assert.equal((await call(env, B.token, "/book", "PUT", { words: ["비밀"], name: "B", version: 0 })).status, 200);
+  assert.equal((await call(env, B.token, "/book", "PUT", { words: ["비밀"], version: 0 })).status, 200);
 
   // 96. **남의 계정이라고 믿으면서 보낸 저장은 거절한다.** 탭 A 가 계정 A 라 믿는데
   //     쿠키는 B 인 상황이 정확히 이것이다.
-  const cross = await call(env, B.token, "/book", "PUT", { words: ["A의단어"], name: "A", version: 1, me: A.uid });
+  const cross = await call(env, B.token, "/book", "PUT", { words: ["A의단어"], version: 1, me: A.uid });
   assert.equal(cross.status, 409, "다른 계정이라 믿고 보낸 저장이 통과했다 — 남의 계정에 내 단어장이 쌓인다");
   assert.equal(cross.body.accountChanged, true, "계정이 바뀌었다는 것을 앱이 알아볼 표시가 없다");
   assert.ok(!JSON.stringify(cross.body).includes(A.uid) && !JSON.stringify(cross.body).includes(B.uid),
@@ -1136,13 +1140,13 @@ function befriend(env, a, b, status = "accepted") {
 
   // 98. 자기 계정이라고 바르게 말하면 그대로 통과한다. 막기만 하고 통과를 안 재면
   //     "저장이 아예 안 되는" 회귀를 못 잡는다.
-  const okPut = await call(env, B.token, "/book", "PUT", { words: ["비밀", "하나더"], name: "B", version: 1, me: B.uid });
+  const okPut = await call(env, B.token, "/book", "PUT", { words: ["비밀", "하나더"], version: 1, me: B.uid });
   assert.equal(okPut.status, 200, "자기 계정인데 저장이 막혔다");
 
   // 99. `me` 를 아예 안 보낸 요청은 그대로 받는다. 새 서비스워커가 아직 안 붙은 옛 화면이
   //     이 값을 모르는 채로 저장하는데, 그걸 막으면 **업데이트 전 사용자의 저장이 통째로 죽는다.**
   //     이 자리를 지키는 것은 탭 감지(클라이언트)이고, 서버는 **말한 것이 틀렸을 때만** 막는다.
-  assert.equal((await call(env, B.token, "/book", "PUT", { words: ["비밀"], name: "B", version: 2 })).status, 200,
+  assert.equal((await call(env, B.token, "/book", "PUT", { words: ["비밀"], version: 2 })).status, 200,
     "me 를 안 보낸 옛 화면의 저장까지 막았다");
 
   // 100. 계정 삭제·로그아웃 뒤 남은 탭이 옛 uid 를 들고 저장해도 세션이 없으면 401 이 먼저다.
@@ -1275,7 +1279,7 @@ function befriend(env, a, b, status = "accepted") {
   const env = makeEnv();
   const A = await signUp(env, "kakao", "delA"), B = await signUp(env, "kakao", "delB");
   const A2 = await another(env, A.uid);                    // 같은 계정의 다른 기기
-  await call(env, A.token, "/book", "PUT", { words: ["사랑"], name: "가", version: 0 });
+  await call(env, A.token, "/book", "PUT", { words: ["사랑"], version: 0 });
   const code = (await call(env, A.token, "/friends/code/ensure", "POST")).body.code;
   await call(env, B.token, "/friends", "POST", { code });
   await call(env, A.token, "/friends/" + B.uid, "PUT");
@@ -1452,7 +1456,7 @@ function befriend(env, a, b, status = "accepted") {
 
   // 114. **회전이 막혀도 단어장 저장은 안 막힌다.** 버킷이 갈렸다는 뜻이고,
   //      안 갈리면 남용 방어가 정상 사용을 죽인다.
-  assert.equal((await call(env, A.token, "/book", "PUT", { words: ["사랑"], name: "", version: 0 })).status, 200,
+  assert.equal((await call(env, A.token, "/book", "PUT", { words: ["사랑"], version: 0 })).status, 200,
     "회전이 막혔다고 단어장 저장까지 막혔다");
   // 115. **다른 IP** 의 사람은 막히지 않는다. 세는 단위가 IP 라(2026-08-19 · 재현 R5)
   //      같은 IP 는 나눠 쓰지만, 그것마저 안 갈리면 리미터 하나가 전 세계를 막는다.
@@ -1632,7 +1636,7 @@ function befriend(env, a, b, status = "accepted") {
 {
   const env = makeEnv({ KAKAO_ID: "id", KAKAO_SECRET: "s" });
   const A = await signUp(env, "kakao", "m1"), B = await signUp(env, "kakao", "m2");
-  await call(env, A.token, "/book", "PUT", { words: ["비밀"], name: "탈퇴자" });
+  await call(env, A.token, "/book", "PUT", { words: ["비밀"] });
   befriend(env, A.uid, B.uid);
   const setMode = (m) => env.LEDGER._db.exec(`UPDATE maintenance SET mode='${m}' WHERE id=1`);
   const snapshot = () => JSON.stringify([
@@ -2202,7 +2206,7 @@ function befriend(env, a, b, status = "accepted") {
   // T71-i. ★ 표가 `auth:true` 라고 적은 라우트는 **전부** 이 문 뒤에 있다. 전수로 잰다.
   {
     const SAMPLE = { "GET": ["/book", "/me", "/me/export", "/friends", "/friends/x/book"],
-                     "PUT": ["/book", "/me", "/friends/x"],
+                     "PUT": ["/book", "/me", "/me/nickname", "/friends/x"],
                      "POST": ["/friends", "/friends/code", "/friends/code/ensure", "/me/suspend"],
                      "DELETE": ["/session", "/me", "/friends/x"] };
     let n = 0;

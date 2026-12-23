@@ -430,6 +430,34 @@ wall-clock 수명은 다른 것이고, 클라이언트 연결이 유지되는 �
 IP·UID·요청 경로·자유 입력 사유는 저장하지 않는다(사용자 결정 1 · 2026-08-25).
 기한이 지나도 남아 있으면 `/api/ready` 의 `cleanupAlert` 가 참이 된다.
 
+## 6-3-1. 별명 신고를 받았을 때 (2026-12-23 · 규칙 R-NICK-1)
+
+**비유**: 누가 이름표에 나쁜 말을 적었다고 알려 왔다. 직원이 눈으로 보고, 맞으면 이름표만 비운다. 사람을 내보내지 않는다.
+
+금칙어 목록은 언제나 늦어서 걸러지지 않는 말이 남는다. 친구 화면이 `privacy@withshhh.com` 으로 알려 달라고 적는다.
+
+1. **눈으로 본다.** 신고 메일의 별명이 정말 불쾌한 말인지 사람이 판단한다. 아니면 여기서 끝낸다.
+2. **누구인지 찾는다** — 0줄이면 이미 고친 것이니 여기서 끝낸다. 별명은 겹칠 수 있다. 두 줄 이상이면 신고하신 분께 **친구 화면에 보이는 별명 글자**를 다시 여쭌다.
+   ⛔ 신고당한 분의 계정 번호나 다른 정보를 신고하신 분께 알려 드리지 않는다.
+   ```bash
+   read -r NICK                                                          # 별명을 붙여 넣고 엔터
+   HEX=$(printf %s "$NICK" | xxd -p | tr -d '\n' | tr a-f A-F)            # 글자를 숫자로 — 따옴표가 든 별명도 안전하다
+   npx wrangler d1 execute shhh-db --remote --command "SELECT user_id, nickname FROM books WHERE hex(nickname) = '$HEX'"
+   npx wrangler d1 execute shhh-ledger --remote --command "SELECT epoch FROM maintenance WHERE id = 1 AND mode = 'open' AND pending_transition IS NULL"
+   ```
+   둘째 명령이 **0줄이면 저장을 멈춘 동안이다 — 여기서 멈추고 다시 열린 뒤에 한다.** 주 장부의 `write_fence` 를 읽지 않는다:
+   멈춘 동안에도 숫자는 나오므로, 그 숫자로는 아래 명령이 그대로 통한다.
+3. **별명만 비운다.** 단어장 · 친구 · 계정은 그대로다. 조건에 그 별명을 다시 적는 까닭은, 그사이 본인이 고쳤으면 0행이 되게 하려는 것이다.
+   2 에서 읽은 뒤 멈춤이 시작돼도 0행이 되게, 앱의 쓰기와 같은 조건(2 에서 읽은 `epoch`)을 붙인다 — 멈추는 전환은
+   언제나 주 장부의 숫자를 먼저 올린다(`worker/ops.js` 의 `setMode`). ⛔ 별명 글자를 명령에 그대로 넣지 않는다.
+   ```bash
+   npx wrangler d1 execute shhh-db --remote --command "UPDATE books SET nickname = '' WHERE user_id = '<위에서 찾은 번호>' AND hex(nickname) = '$HEX' AND EXISTS (SELECT 1 FROM write_fence WHERE id = 1 AND epoch = <2 에서 읽은 값>)"
+   ```
+4. 그 화면을 보던 친구에게는 「이름 없는 친구」로 보인다. 신고 메일은 처리한 뒤 지운다.
+
+⚠️ 같은 분이 되풀이하면 지금은 다시 비우는 것까지다. 계정을 막는 규칙은 정한 적이 없다 — 필요해지면 선택지를 만들어 여쭌다.
+관리자 화면이 생기면(`APP-4`) 이 절차를 그 화면으로 옮긴다.
+
 ## 7. 배포 — 순서가 곧 방어다
 
 **순서를 바꾸지 않는다.** 앞의 것이 없으면 뒤의 것이 사용자에게 오류로 보인다.

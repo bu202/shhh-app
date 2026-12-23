@@ -37,7 +37,7 @@ try {
   // 배포되는 것과 **같은 파일**을 넣는다. 이름을 `worker/*.js` 로 두면 `./policies.js` 같은
   // 상대 import 가 그대로 풀린다 — 번들러를 끼우지 않는 이유다(끼우면 그 번들이 또 다른 갈래다).
   mkdirSync(join(dir, "worker"));
-  for (const f of ["index.js", "policies.js", "ledger.js", "fence.js", "build-id.js", "note.js", "leave.js", "api-version.js", "app-contract.js"])
+  for (const f of ["index.js", "policies.js", "ledger.js", "fence.js", "build-id.js", "note.js", "leave.js", "nickname.js", "nickname-words.js", "api-version.js", "app-contract.js"])
     copyFileSync(join(root, "worker", f), join(dir, "worker", f));
   // ⚠️ **진입 모듈을 따로 둔다.** workerd 는 진입 모듈의 **named export 를 전부 엔트리포인트
   //    후보로 훑는데**, `worker/index.js` 는 테스트가 쓰라고 상수·함수를 여럿 내보낸다
@@ -63,6 +63,8 @@ const mainWorker :Workers.Worker = (
     (name = "worker/build-id.js", esModule = embed "worker/build-id.js"),
     (name = "worker/note.js", esModule = embed "worker/note.js"),
     (name = "worker/leave.js", esModule = embed "worker/leave.js"),
+    (name = "worker/nickname.js", esModule = embed "worker/nickname.js"),
+    (name = "worker/nickname-words.js", esModule = embed "worker/nickname-words.js"),
     (name = "worker/api-version.js", esModule = embed "worker/api-version.js"),
     (name = "worker/app-contract.js", esModule = embed "worker/app-contract.js"),
   ],
