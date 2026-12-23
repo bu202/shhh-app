@@ -73,8 +73,8 @@ function mkRun(LEDGER, put, { onExport, r2Down = false, quiet = {} } = {}) {
           "SELECT barrier_kind, barrier_owner, barrier_generation FROM maintenance WHERE id = 1").get();
         return d1json([{ ...maint, ...b, ...quiet }]);
       }
-      // 묶음 — 통역사가 문장을 `;` 줄바꿈으로 이어 보낸다. 한 트랜잭션으로 돌린다(원격이 그렇게 도는지는
-      // 재지 않았다 · 근거 R8).
+      // 묶음 — 통역사가 문장을 `;` 줄바꿈으로 이어 보낸다. 한 트랜잭션으로 돌린다(원격에서
+      // 어디까지 쟀는지는 근거 M91).
       const parts = sql.split(/;\n/);
       if (parts.length > 1) {
         const db = LEDGER._db;
@@ -734,7 +734,7 @@ const statuses = (LEDGER) =>
 
 // ── 공사 도구(계획서 §11 · 4-0d) — 가입 표식 표 다시 짜기 ─────────────────────────────────────
 // 주 장부는 **열 번째 앞까지의 진짜 공사 파일**로 만든 옛 모양이고, 별관은 진짜 장부 스키마다. 명령줄은
-// 장부 이름으로 갈라 진짜 SQL 을 돌린다(여러 문장은 한 트랜잭션 — 원격이 그렇게 도는지는 근거 R8).
+// 장부 이름으로 갈라 진짜 SQL 을 돌린다(여러 문장은 한 트랜잭션 — 원격에서 어디까지 쟀는지는 근거 M91).
 {
   const LIM = { ttlMs: 600e3, rollbackProven: true };
   const BID = "b".repeat(32);

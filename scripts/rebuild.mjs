@@ -17,7 +17,8 @@ import { readConfig, makeCliEnv, realRunner, verifyBackup, nodeOk, MIN_NODE } fr
 export const REBUILD_NAME = "0010_signup_marks_rebuild";
 // 공사 자물쇠 만료 — **아직 안 쟀다.** 운영 크기의 표로 실제 다시 짜기를 재서 정한다. 사본 값을 빌리지 않는다.
 export const REBUILD_BARRIER_TTL_MS = null;
-// 원격 장부에서 「세대가 틀린 묶음은 통째로 되돌려진다」를 증명했나 — **아직 아니다**(계획서 근거 R8).
+// 원격 장부에서 「세대가 틀린 묶음은 통째로 되돌려진다」를 증명했나. 연습용 장부에서는 됐다
+// (계획서 근거 M91). 이 값은 **따로 승인받는 커밋**에서만 바꾼다(`docs/OPS_RUNBOOK.md` §19-3).
 export const REMOTE_ROLLBACK_PROVEN = false;
 
 // 조건이 거짓이면 **SQL 오류**가 나는 확인문. 조건이 안 맞는 고치기는 0행일 뿐 오류가 아니므로,
