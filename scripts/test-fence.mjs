@@ -108,6 +108,7 @@ const CLASSIFIED = {
   "worker/build-id.js":      "빌드 산출 상수 — DB 를 만지지 않는다",
   "worker/api-version.js":   "앱 번호와 약속 지문 상수 — DB 를 만지지 않는다",
   "worker/app-contract.js":  "앱과의 약속 상수 — DB 를 만지지 않는다",
+  "worker/leave.js":         "A-2 온라인 workload(cron) — 정리 크론이 감싼 env 를 넘기고 문장마다 fence 를 단다",
   "worker/note.js":          "A-1 온라인 workload(새 가입 길) — 부르는 쪽이 감싼 env 를 넘기고 문장마다 fence 를 단다",
 };
 
@@ -121,7 +122,7 @@ const EXCEPTIONS = [
        + "하나는 있어야 하기 때문이다. 이 문장이 사용자 데이터를 밖으로 내보내면 예외가 깨진다.",
   },
   {
-    file: "worker/fence.js", must: /SELECT suspended_at AS s, session_version AS v FROM users/,
+    file: "worker/fence.js", must: /SELECT suspended_at AS s, session_version AS v, leaving_at AS l FROM users/,
     why: "D fence 통로 자신 — 0행이 나왔을 때 「정상 0행인가 행위자가 사라졌나」를 가르는 판별 "
        + "질의다. 방어가 아니라 **판별**이고(방어는 문장 안의 술어다), 결과는 상태코드 선택에만 "
        + "쓰여 응답 본문으로 나가지 않는다. 스스로에게 술어를 걸면 무한히 되돈다.",

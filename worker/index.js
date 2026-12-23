@@ -38,8 +38,9 @@ import {
 import {
   TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash,
   claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
-  GUEST_HASH_RE, gate4Open, noteKeyOk, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
+  GUEST_HASH_RE, gate4Open, noteKeyOk, providerKeyBytes, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
 } from "./note.js";
+import { liveJob, jobAlertCount } from "./leave.js";
 import {
   deletionMark, DELETION_KEY_VERSION, readMode, ledgerAnswers, drainState,
   acquireLease, leaseAlive, releaseLease, LEASE_MODES_REQUEST,
@@ -194,6 +195,8 @@ export const ERROR_CODES = Object.freeze({
   "다른 기기에서 먼저 저장했어요": "version_conflict",
   "지금은 계정을 지울 수 없어요. 잠시 뒤에 다시 시도해 주세요": "delete_unavailable",
   "계정을 지우지 못했어요. 다시 시도해 주세요": "delete_failed",
+  // 탈퇴가 시작된 뒤에는 어디서 멈췄든 이 답이다([R-ERR-5]) — 503 이고 `Retry-After` 를 붙이지 않는다.
+  "탈퇴가 아직 끝나지 않았어요": "delete_in_progress",
   "재개 요청이 만료됐어요. 다시 로그인해 주세요": "resume_expired",
   "지금은 재개할 수 없어요. 잠시 뒤에 다시 시도해 주세요": "resume_unavailable",
   "초대 링크가 만료됐거나 잘못됐어요": "invite_invalid",
@@ -489,11 +492,11 @@ const dbAnswers = async (env) => {
   if (!env.DB) return false;
   try {
     const r = await env.DB.prepare(
-      `SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM sessions)
+      `SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(leaving_at) FROM users) + (SELECT COUNT(*) FROM sessions)
             + (SELECT COUNT(*) FROM books) + (SELECT COUNT(*) FROM invite_codes)
             + (SELECT COUNT(*) FROM friendships WHERE pair_key IS NOT NULL)
             + (SELECT COUNT(*) FROM policy_events WHERE document_version IS NOT NULL)
-            + (SELECT COUNT(*) FROM consumed_signup_states WHERE key_version IS NOT NULL) AS n`).first();
+            + (SELECT COUNT(*) FROM consumed_signup_states WHERE kind IS NOT NULL) AS n`).first();
     return typeof r?.n === "number";
   } catch {
     return false;
@@ -644,10 +647,11 @@ const RESUME_COOKIE = "shh_rz";
 const resumeAad = (env, provider, exp) =>
   ENC.encode(`${RESUME_V}|resume|${provider}|${env.APP_ORIGIN}|${exp}`);
 
-export async function makeResumeTicket(env, uid, provider, subject, now = Date.now()) {
+// `gen` — 티켓을 낼 때의 세대. 그 뒤에 다시 정지되거나 탈퇴가 시작되면 세대가 달라 안 통한다([R-RES-1]).
+export async function makeResumeTicket(env, uid, provider, subject, gen, now = Date.now()) {
   const exp = now + RESUME_TTL;
   const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const plain = ENC.encode(JSON.stringify({ uid, provider, subject, exp }));
+  const plain = ENC.encode(JSON.stringify({ uid, provider, subject, gen, exp }));
   const ct = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv: nonce, additionalData: resumeAad(env, provider, exp) },
     await signupKey(env), plain);
@@ -672,7 +676,8 @@ export async function takeResumeTicket(env, ticket, now = Date.now()) {
       const p = JSON.parse(new TextDecoder().decode(plain));
       // **안쪽이 진실이다.** 헤더의 exp 와 다르거나 제공자가 어긋나면 그 자체가 이상 신호다.
       if (p.exp !== exp || p.provider !== name) return null;
-      if (typeof p.uid !== "string" || typeof p.subject !== "string" || !p.uid || !p.subject) return null;
+      if (typeof p.uid !== "string" || typeof p.subject !== "string" || !p.uid || !p.subject
+          || !Number.isSafeInteger(p.gen)) return null;
       return p;
     } catch { /* 다음 후보 */ }
   }
@@ -799,7 +804,19 @@ export class SessionRace extends Error {
   constructor() { super("session issuance lost the race"); this.name = "SessionRace"; }
 }
 
-export async function newSession(env, userId, expectedGen = null) {
+// ── 맡아 둔 제공자 열쇠와 마지막 방문 날짜([R-PROV-1] · [R-PROV-2]) ─────────────────────────
+// 비유: 손님이 올 때마다 맡긴 열쇠를 새것으로 바꿔 걸고 그 옆에 오늘 날짜를 적는다. 둘은 언제나 같이 적고 같이 지운다.
+// ⚠️ **다음 표를 내는 묶음에만 싣는다.** 조건이 그 표의 발급 문장과 같아서, 표가 0행이면 이것도 0행이다.
+//    정지 회원의 재개 티켓은 장부 밖의 쿠키라 묶을 문장이 없다 — 이 문장이 정확히 1행일 때만 티켓을 싣는다.
+// ⛔ 잠글 열쇠(`PROVIDER_TOKEN_KEY`)가 없으면 아무것도 안 적는다. 날짜만 적으면 지울 까닭이 없는 날짜가 남는다.
+const visitStmt = (env, uid, gen, key, now, suspended = false) => env.DB.prepare(
+  `UPDATE users SET provider_token_enc = ?, provider_token_key_version = ?, last_login_at = ?
+    WHERE id = ? AND suspended_at IS ${suspended ? "NOT " : ""}NULL AND leaving_at IS NULL
+      AND session_version = COALESCE(?, session_version) AND {FENCE}`)
+  .bind(key, key.split(".")[0], now, uid, gen);
+
+// `providerKey` 는 로그인 콜백만 넘긴다 — 잠근 열쇠이고, 있으면 세션과 한 묶음으로 적는다.
+export async function newSession(env, userId, expectedGen = null, providerKey = null) {
   const now = Date.now();
   const expires = now + SESSION_DAYS * 86400e3;
   // ⚠️ **서명 envelope 다**(2026-08-22 · 결정 4). 저장하는 것은 여전히 **토큰 전체의 SHA-256**
@@ -815,12 +832,13 @@ export async function newSession(env, userId, expectedGen = null) {
   // ⚠️ `expectedGen` 은 **부르는 쪽이 자격을 확인한 시점의 세대**다. 넘기면 그 뒤의 로그아웃이
   //    이 발급을 0행으로 만든다. `null` 은 「기준 시점이 없다」는 뜻이고(테스트가 세션을 직접
   //    만드는 자리), 그때도 계정 존재·정지·fence 는 그대로 요구한다.
-  const ins = await env.DB.prepare(
+  const [ins] = await env.DB.batch([env.DB.prepare(
     `INSERT INTO sessions (token_hash, user_id, session_version, expires_at)
      SELECT ?, id, session_version, ? FROM users
-      WHERE id = ? AND suspended_at IS NULL AND session_version = COALESCE(?, session_version)
-        AND {FENCE}`)
-    .bind(await sha256(token), expires, userId, expectedGen).run();
+      WHERE id = ? AND suspended_at IS NULL AND leaving_at IS NULL
+        AND session_version = COALESCE(?, session_version) AND {FENCE}`)
+    .bind(await sha256(token), expires, userId, expectedGen),
+    ...(providerKey ? [visitStmt(env, userId, expectedGen, providerKey, now)] : [])]);
   // ⛔ **0행은 성공이 아니다.** 여기서 통과시키면 「쓸 수 없는 세션」이 아니라 「없는 세션」을
   //    쿠키로 심게 되고, 화면은 로그인됐다고 말한다.
   if (!(ins.meta && ins.meta.changes === 1)) throw new SessionRace();
@@ -846,7 +864,7 @@ export async function newSession(env, userId, expectedGen = null) {
 // 여기서 읽은 `gen` 이 곧 「이 로그인이 자격을 확인한 시점」이고, `newSession` 이 그 값을
 // **INSERT 문장 안에서** 다시 요구한다.
 const loginEligibility = (env, uid) => env.DB.prepare(
-  "SELECT suspended_at AS s, session_version AS gen FROM users WHERE id = ? AND {FENCE}")
+  "SELECT suspended_at AS s, leaving_at AS l, session_version AS gen FROM users WHERE id = ? AND {FENCE}")
   .bind(uid).first();
 
 // 이 토큰이 누구인가. 한 번의 조인으로 **살아 있는 세션인지까지** 판정한다:
@@ -861,7 +879,7 @@ async function whoAmI(env, token) {
   const row = await env.DB.prepare(
     `SELECT s.user_id AS uid, u.suspended_at AS susp, u.session_version AS gen
        FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+      WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.leaving_at IS NULL
         AND s.session_version = u.session_version AND {FENCE}`)
     .bind(await sha256(token), Date.now()).first();
   // ⚠️ **세대를 같이 돌려준다.** 이 값이 곧 「이 요청이 인증된 시점」이고, 그 뒤의 모든 주 D1
@@ -923,17 +941,51 @@ async function suspendAccount(env, uid, now = Date.now()) {
   ]);
 }
 
-// 재개. **제공자와 제공자 회원번호를 같은 문장에서 다시 확인한다** — 티켓이 진짜여도
-// 그 사이에 계정이 지워졌거나(재가입으로 uid 재사용은 없지만 행이 없을 수 있다) 다른 제공자
-// 계정이 그 자리에 있으면 0행이 되어 재개가 실패한다.
-// 이미 정지가 풀렸으면(`suspended_at IS NOT NULL` 불일치) 역시 0행이다 — 티켓 1회 소비와
-// 함께 **재생(replay)이 두 겹으로** 막힌다.
-async function resumeAccount(env, uid, provider, subject) {
-  const r = await env.DB.prepare(
-    `UPDATE users SET suspended_at = NULL
-      WHERE id = ? AND provider = ? AND provider_subject = ? AND suspended_at IS NOT NULL AND {FENCE}`)
-    .bind(uid, provider, subject).run();
-  return !!(r.meta && r.meta.changes);
+// 재개 — 티켓 소비 · 세션 발급 · 정지 해제가 **한 묶음**이다([R-RES-1] ⑤). 셋 다 되거나 셋 다 안 된다.
+// 티켓이 진짜여도 계정이 그 사이 지워졌거나 · 다시 정지됐거나(세대가 다르다) · 나가는 중이거나 ·
+// 이미 정상이면 0행이고 표식도 세션도 안 남는다.
+// ⚠️ **세션이 정지 해제보다 먼저다.** 뒤집으면 이미 쓴 티켓을 다시 냈을 때 「표식이 있고 정상이다」가
+//    참이라 세션이 하나 더 생긴다 — 앞에 두면 세션도 「아직 정지」를 요구해 그 갈래가 0행이다.
+//    한 묶음이라 밖에서는 이 순서가 안 보인다.
+async function resumeAccount(env, t, mark) {
+  const expires = Date.now() + SESSION_DAYS * 86400e3;
+  const token = await mkSessionToken(env, expires), hash = await sha256(token);
+  const [used] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO consumed_signup_states (state_hash, kind, key_version, expires_at)
+       SELECT ?, 'resume', ?, ? FROM users
+        WHERE id = ? AND provider = ? AND provider_subject = ? AND session_version = ?
+          AND suspended_at IS NOT NULL AND leaving_at IS NULL AND {FENCE}`)
+      .bind(mark, TOMBSTONE_KEY_VERSION, t.exp, t.uid, t.provider, t.subject, t.gen),
+    env.DB.prepare(
+      `INSERT INTO sessions (token_hash, user_id, session_version, expires_at)
+       SELECT ?, id, session_version, ? FROM users
+        WHERE id = ? AND session_version = ? AND suspended_at IS NOT NULL AND leaving_at IS NULL
+          AND EXISTS (SELECT 1 FROM consumed_signup_states WHERE state_hash = ?) AND {FENCE}`)
+      .bind(hash, expires, t.uid, t.gen, mark),
+    env.DB.prepare(
+      `UPDATE users SET suspended_at = NULL
+        WHERE id = ? AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?) AND {FENCE}`)
+      .bind(t.uid, hash),
+  ]).catch((e) => {
+    // 기본키 충돌 = 이미 쓴 티켓이다. 묶음째 되돌아갔으므로 0행과 같은 답이다. 다른 실패는 그대로 던진다.
+    if (/UNIQUE constraint/i.test(String(e && e.message))) return [{ meta: { changes: 0 } }];
+    throw e;
+  });
+  return used.meta.changes === 1 ? token : null;
+}
+
+// 재개가 안 된 까닭. **손님에게는 말하지 않는다**([R-RES-1] — 전부 한 뜻이다). 우리 기록에만 남긴다.
+async function resumeMiss(env, t, mark) {
+  const u = await env.DB.prepare(
+    `SELECT provider AS p, provider_subject AS sub, suspended_at AS s, leaving_at AS l, session_version AS gen
+       FROM users WHERE id = ? AND {FENCE}`).bind(t.uid).first();
+  if (await liveJob(env, t.uid) || (u && u.l !== null)) return "leaving";
+  if (!u) return "no_account";
+  if (u.p !== t.provider || u.sub !== t.subject) return "other_subject";
+  if (await env.DB.prepare("SELECT 1 AS x FROM consumed_signup_states WHERE state_hash = ? AND {FENCE}")
+    .bind(mark).first()) return "used";
+  return Number(u.gen) !== t.gen ? "old_generation" : "not_suspended";
 }
 
 // ── 레이트리밋 ───────────────────────────────────────────────────────────
@@ -1393,22 +1445,15 @@ export async function createAccountWithPolicy(env, provider, subject, opts) {
   return await findUser(env, provider, subject);
 }
 
-// 한 번만 통해야 하는 값(지금은 재개 티켓)을 썼다고 적는다. 계정도 기록도 만들지 않지만
-// **표식은 남긴다** — 같은 값이 두 번 통하면 안 된다.
-export async function consumeSignupState(env, stateHash, stateExp) {
-  await env.DB.prepare(
-    `INSERT INTO consumed_signup_states (state_hash, key_version, expires_at)
-     SELECT ?, ?, ? WHERE {FENCE}`)
-    .bind(stateHash, TOMBSTONE_KEY_VERSION, stateExp).run();
-}
-
 // ── 단어장 ───────────────────────────────────────────────────────────────
 // 단어를 행으로 쪼개지 않는다. 통째로 읽고 통째로 쓰는 게 전부라 조인할 일이 없어서,
 // JSON 한 칸이 맞다(쪼개면 저장할 때마다 지우고 다시 넣는 짓을 하게 된다).
 async function getBook(env, uid) {
-  const r = await env.DB.prepare(
+  return bookOf(await env.DB.prepare(
     "SELECT words, nickname, version, updated_at FROM books WHERE user_id = ? AND {FENCE}")
-    .bind(uid).first();
+    .bind(uid).first());
+}
+function bookOf(r) {
   if (!r) return { words: [], name: "", updated: 0, version: 0 };
   let words = [];
   try { words = JSON.parse(r.words) || []; } catch { /* 깨진 행은 빈 단어장으로 본다 */ }
@@ -1443,8 +1488,8 @@ const pairKey = (a, b) => (a < b ? a + "|" + b : b + "|" + a);
 async function friendRows(env, uid) {
   const { results } = await env.DB.prepare(
     `SELECT f.requester_id AS req, f.addressee_id AS adr, f.status AS status,
-            CASE WHEN o.suspended_at IS NULL THEN b.nickname ELSE NULL END AS name,
-            CASE WHEN o.suspended_at IS NULL THEN b.words    ELSE NULL END AS words
+            CASE WHEN o.suspended_at IS NULL AND o.leaving_at IS NULL THEN b.nickname ELSE NULL END AS name,
+            CASE WHEN o.suspended_at IS NULL AND o.leaving_at IS NULL THEN b.words    ELSE NULL END AS words
        FROM friendships f
        JOIN users o
          ON o.id = CASE WHEN f.requester_id = ?1 THEN f.addressee_id ELSE f.requester_id END
@@ -1540,8 +1585,13 @@ const isMaster = (env, uid) =>
   String(env.MASTER_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean).includes(uid);
 
 // 상대 한 사람의 최소 정보(요청을 보낸 직후 등, 목록 조회 없이 한 명만 필요할 때).
+// ⚠️ `friendRows()` 와 같은 약속이다: 정지됐거나 나가는 중인 상대의 별명 · 단어 개수는 안 나간다.
+//    초대 코드만 아는 사람에게 답하는 자리라, 여기가 새면 친구도 아닌 사람이 본다(2026-12-23 Codex 검토 20).
 async function briefOne(env, other, withCount) {
-  const b = await getBook(env, other);
+  // 자리 확인과 읽기가 한 문장이다 — 둘로 가르면 그 사이에 정지한 사람의 별명이 나간다.
+  const b = bookOf(await env.DB.prepare(
+    `SELECT b.words, b.nickname, b.version, b.updated_at FROM books b JOIN users u ON u.id = b.user_id
+      WHERE b.user_id = ? AND u.suspended_at IS NULL AND u.leaving_at IS NULL AND {FENCE}`).bind(other).first());
   const out = { uid: other, name: b.name };
   if (withCount) out.count = b.words.length;
   return out;
@@ -2046,11 +2096,12 @@ export default {
 //
 // 설계서 §4-3 목록 ↔ 결과 객체의 칸(순서도 그 표와 같다):
 //   결과 이름=kind · 손님 종류=guest · 계정 번호=uid · 자격 세대=gen · 돌아갈 주소=back ·
-//   앱이 준 확인용 값=nonce · 새 가입 여부=signedUp · 재개 표=resumeTicket · 다음 봉인 쪽지=nextSeal
+//   앱이 준 확인용 값=nonce · 새 가입 여부=signedUp · 재개 표=resumeTicket · 다음 봉인 쪽지=nextSeal ·
+//   맡아 둘 제공자 열쇠=providerKey(기존 회원만 · 잠근 글자 · 잠글 열쇠가 없는 배포면 비어 있다)
 // 「앱이 준 확인용 값」= 로그인을 시작한 쪽이 실어 보낸 그 값 그대로. 웹은 화면이 되받아 대조하는 `n` 이고,
 // 앱은 번호표를 묶을 검증자의 요약(`vh`)이다.
 export const AUTH_RESULT_FIELDS = Object.freeze([
-  "kind", "guest", "uid", "gen", "back", "nonce", "signedUp", "resumeTicket", "nextSeal",
+  "kind", "guest", "uid", "gen", "back", "nonce", "signedUp", "resumeTicket", "nextSeal", "providerKey",
 ]);
 // ⚠️ **아직 못 만드는 값과 그것을 채울 묶음**(docs/PWA4_IMPLEMENTATION_PLAN.md §5 · 결정 1-가).
 //    여기 적힌 값만 잠시 빠질 수 있고, 적히지 않은 값이 빠지면 `checkAuthResult` 가 던진다.
@@ -2059,7 +2110,7 @@ export const AUTH_RESULT_PENDING = Object.freeze({});
 
 // 손님 종류의 기본값은 「알 수 없음」이다 — 표를 못 읽은 실패를 웹으로도 앱으로도 채우지 않는다(시험 155a).
 const authResult = (kind, v = {}) =>
-  ({ kind, guest: "unknown", uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, nextSeal: null, ...v });
+  ({ kind, guest: "unknown", uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, nextSeal: null, providerKey: null, ...v });
 
 // 판정 이름 → 창구가 내줄 것. `hash` 가 있으면 웹 창구는 `back#login=<hash>` 로 돌려보내고,
 // 없으면 사람이 읽는 안내 화면이다. 교환 창구(/exchange)는 언제나 JSON 이다.
@@ -2075,6 +2126,7 @@ export const AUTH_FAIL = Object.freeze({
   provider_retry:      { s: 502, m: "로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요", hash: "retry" },
   app_provider:        { s: 403, m: "앱에서는 아직 네이버 로그인을 할 수 없어요. 다른 방법으로 로그인해 주세요" },
   resume_unready:      { s: 503, m: "지금은 로그인할 수 없어요", hash: "fail" },
+  leaving:             { s: 503, m: "탈퇴가 아직 끝나지 않았어요", hash: "leaving" },
   signup_required:     { s: 404, m: "아직 가입하지 않으셨어요",
                          extra: { signupRequired: true }, hash: "signup_required" },
   signup_failed:       { s: 500, m: "가입에 실패했어요", hash: "fail" },
@@ -2115,11 +2167,25 @@ export async function authWindowReply(env, req, url, path, name, raw) {
       : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요", updateRequired: true, build: BUILD_ID }, 426));
   }
 
-  if (r.kind === "suspended")
+  // ⛔ **자격이 사라졌다**(정지·재개·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
+  //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
+  const raced = () => {
+    failed("raced");
+    return done(toApp ? appReturn(APP_ERROR_SLOT, "session_stale")
+      : viaApp ? json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409)
+      : redir(r.back + "#login=fail"));
+  };
+
+  if (r.kind === "suspended") {
+    if (r.providerKey) {
+      const v = await visitStmt(env, r.uid, r.gen, r.providerKey, Date.now(), true).run();
+      if (!(v.meta && v.meta.changes === 1)) return raced();
+    }
     return done(toApp ? appReturn(APP_ERROR_SLOT, "suspended_resume")
       : viaApp ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
       : redir(r.back + "#login=suspended"),
       setResumeCookie(r.resumeTicket));
+  }
 
   // 가입 4 — 첫 쪽지를 가입 쿠키로 건넨다([R-SEAL-10] ② · 돌아가는 주소에는 싣지 않는다). 웹 손님뿐이다(결정18-가).
   if (r.kind === "signup_note")
@@ -2142,15 +2208,10 @@ export async function authWindowReply(env, req, url, path, name, raw) {
   // 세션 · 번호표는 **판정이 끝난 뒤에만** 만든다.
   let token;
   try {
-    token = toApp ? await issueTicket(env, r, name) : await newSession(env, r.uid, r.gen);
+    token = toApp ? await issueTicket(env, r, name) : await newSession(env, r.uid, r.gen, r.providerKey);
   } catch (e) {
-    // ⛔ **자격이 사라졌다**(정지·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
-    //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
     if (!(e instanceof SessionRace)) throw e;
-    failed("raced");
-    return done(toApp ? appReturn(APP_ERROR_SLOT, "session_stale")
-      : viaApp ? json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409)
-      : redir(r.back + "#login=fail"));
+    return raced();
   }
   // 앱 손님에게는 세션 쿠키 대신 번호표를 앱 복귀 주소의 조각으로 건넨다([R-APP-6] · PWA3-22).
   if (toApp) return done(appReturn(APP_TICKET_SLOT, token));
@@ -2174,12 +2235,15 @@ const ticketHash = (rc, name, back) => sha256(JSON.stringify([rc, "app", name, b
 
 export async function issueTicket(env, r, name) {
   const rc = mkToken();                         // 32바이트 무작위 — 읽어 낼 것이 없다
+  const now = Date.now();
   // 자격 확인과 INSERT 가 같은 문장이다 — `newSession()` 과 같은 까닭(위협 82). 세대도 행에서 읽어 박는다.
-  const ins = await env.DB.prepare(
+  const [ins] = await env.DB.batch([env.DB.prepare(
     `INSERT INTO app_handoff_tickets (ticket_hash, user_id, verifier_hash, session_version, expires_at)
      SELECT ?, id, ?, session_version, ? FROM users
-      WHERE id = ? AND suspended_at IS NULL AND session_version = COALESCE(?, session_version) AND {FENCE}`)
-    .bind(await ticketHash(rc, name, r.back), r.nonce, Date.now() + APP_TICKET_TTL, r.uid, r.gen).run();
+      WHERE id = ? AND suspended_at IS NULL AND leaving_at IS NULL
+        AND session_version = COALESCE(?, session_version) AND {FENCE}`)
+    .bind(await ticketHash(rc, name, r.back), r.nonce, now + APP_TICKET_TTL, r.uid, r.gen),
+    ...(r.providerKey ? [visitStmt(env, r.uid, r.gen, r.providerKey, now)] : [])]);
   if (!(ins.meta && ins.meta.changes === 1)) throw new SessionRace();
   return rc;
 }
@@ -2201,7 +2265,7 @@ export async function redeemTicket(env, { rc, verifier, name, backs }) {
     env.DB.prepare(
       `UPDATE app_handoff_tickets SET consumed_at = ?, consumed_by = ?
         WHERE ticket_hash = ? AND consumed_at IS NULL AND expires_at > ? AND verifier_hash = ?
-          AND EXISTS (SELECT 1 FROM users u WHERE u.id = user_id AND u.suspended_at IS NULL
+          AND EXISTS (SELECT 1 FROM users u WHERE u.id = user_id AND u.suspended_at IS NULL AND u.leaving_at IS NULL
                         AND u.session_version = app_handoff_tickets.session_version)
           AND {FENCE}`).bind(now, mark, hash, now, vh),
     env.DB.prepare(
@@ -2212,11 +2276,11 @@ export async function redeemTicket(env, { rc, verifier, name, backs }) {
   if (used.meta && used.meta.changes === 1) return token;
   const t = await env.DB.prepare(
     `SELECT t.consumed_at AS c, t.expires_at AS x, t.verifier_hash AS v, t.session_version AS g,
-            u.suspended_at AS s, u.session_version AS ug
+            u.suspended_at AS s, u.leaving_at AS l, u.session_version AS ug
        FROM app_handoff_tickets t JOIN users u ON u.id = t.user_id WHERE t.ticket_hash = ? AND {FENCE}`)
     .bind(hash).first();
   console.log("[app-session] ticket_invalid", !t ? "missing" : t.c !== null ? "used" : !(t.x > now) ? "expired"
-    : t.v !== vh ? "verifier" : t.s !== null ? "suspended" : t.g !== t.ug ? "generation" : "unknown");
+    : t.v !== vh ? "verifier" : t.s !== null ? "suspended" : t.l !== null ? "leaving" : t.g !== t.ug ? "generation" : "unknown");
   return null;
 }
 // 돌아갈 주소를 계산하지 못한 판정 — 이 둘만 `back` 이 비어도 된다.
@@ -2248,6 +2312,10 @@ export function checkAuthResult(r) {
     throw new Error("finishAuth: 다음 봉인 쪽지는 처음 오신 분의 판정에만 있다");
   if (r.kind === "suspended" && !filled(r.resumeTicket))
     throw new Error("finishAuth: 정지 판정에 재개 표가 없다");
+  // 맡아 둘 열쇠는 다음 표를 내는 두 판정에만 있고, 어느 회원의 것인지 없이는 못 온다.
+  if (r.providerKey !== null && !(filled(r.providerKey) && (r.kind === "ready" || r.kind === "suspended")
+      && r.uid !== null && Number.isFinite(r.gen)))
+    throw new Error("finishAuth: 맡아 둘 제공자 열쇠는 계정과 세대를 아는 기존 회원의 판정에만 있다");
   if (r.kind === "ready" && (r.uid === null || r.uid === undefined
       || typeof r.nonce !== "string" || typeof r.signedUp !== "boolean"
       || !(r.gen === null || Number.isFinite(r.gen))))
@@ -2324,13 +2392,17 @@ async function finishAuth(env, req, url, name) {
   //    나가므로, 정지된 계정은 손님 값이 있든 없든 재개 안내 하나만 받는다 — 쪽지도 표식도 안 생긴다.
   // ⚠️ 판정은 **주 D1 을 다시 읽어** 한다. 위 `findUser` 는 uid 만 답한다.
   let elig = existing ? await loginEligibility(env, existing) : null;
+  // 기존 회원이면 받은 열쇠를 잠가 창구에 넘긴다 — 적는 것은 창구가 다음 표와 한 묶음으로 한다([R-PROV-1]).
+  const providerKey = existing && providerKeyBytes(env) ? await sealProviderKey(env, name, who.token) : null;
   if (existing) {
     const su = elig;
+    // 나가는 중이거나 살아 있는 탈퇴 일감이 있으면 아무것도 내지 않는다([R-ST-7] · [R-ST-10] ②).
+    if ((su && su.l !== null) || await liveJob(env, existing)) return out("leaving");
     if (su && su.s !== null && su.s !== undefined) {
       let ticket;
-      try { ticket = await makeResumeTicket(env, existing, name, who.subject); }
+      try { ticket = await makeResumeTicket(env, existing, name, who.subject, Number(su.gen)); }
       catch { return out("resume_unready"); }
-      return out("suspended", { resumeTicket: ticket });
+      return out("suspended", { resumeTicket: ticket, uid: existing, gen: Number(su.gen), providerKey });
     }
   }
 
@@ -2361,6 +2433,8 @@ async function finishAuth(env, req, url, name) {
     gen: elig ? Number(elig.gen) : null,
     nonce: guest === "app" ? st.vh : st.nonce,
     signedUp: false,
+    // 자격 행을 못 읽었으면(그 사이 계정이 사라졌다) 발급도 0행이다 — 열쇠를 들고 갈 곳이 없다.
+    providerKey: elig ? providerKey : null,
   });
 }
 
@@ -2442,8 +2516,11 @@ async function route(req, env, rc) {
       // 만료를 넘긴 자물쇠(장벽)도 사람이 봐야 할 것이다 — 자동으로 넘겨받지 않는다(계획서 §9 ·
       // 규칙 [R-BK-4]). `barrierAlert` 는 못 읽으면 참이다.
       const barrierStuck = env.LEDGER ? await barrierAlert(env) : false;
+      // 끝내 안 되는 탈퇴 일감(연속 3회 실패 또는 3시간 · 설계서 §25-2). 못 읽으면 경보 쪽이다.
+      let stuckJobs = 1;
+      try { stuckJobs = env.LEDGER ? await jobAlertCount(env) : 0; } catch { stuckJobs = 1; }
       const cleanupAlert = !!env.LEDGER
-        && (!cl || cl.open_pending > 0 || cl.fail_streak >= CLEANUP_FAIL_ALERT || overdue > 0 || barrierStuck);
+        && (stuckJobs > 0 || !cl || cl.open_pending > 0 || cl.fail_streak >= CLEANUP_FAIL_ALERT || overdue > 0 || barrierStuck);
       // 두 DB 의 epoch 이 맞고 전환이 진행 중이 아닌가. 못 읽으면 **거짓**이다(fail-closed).
       const fenceSynced = await fenceInSync(env);
       const r = {
@@ -2951,6 +3028,8 @@ async function route(req, env, rc) {
         if (!env.LEDGER || !env.DELETION_KEY)
           return json(env, req, { error: "지금은 계정을 지울 수 없어요. 잠시 뒤에 다시 시도해 주세요" }, 503,
             { "Retry-After": "60" });
+        // 이미 시작된 탈퇴가 있으면 새 절차를 시작하지 않는다([R-ERR-5]). 크론이 그 일감을 끝낸다.
+        if (await liveJob(env, uid)) return json(env, req, { error: "탈퇴가 아직 끝나지 않았어요" }, 503);
         const failDelete = () =>
           json(env, req, { error: "계정을 지우지 못했어요. 다시 시도해 주세요" }, 500);
         // ⚠️ **여기서 임차증을 새로 따지 않는다**(결정 A′). 이 요청은 이미 하나를 들고 있다 —
@@ -3117,40 +3196,34 @@ async function route(req, env, rc) {
     //    사용자가 이 요청을 **명시적으로** 보내야 재개된다. 취소하면 아무 요청도 안 나가고,
     //    티켓은 10분 뒤 스스로 만료된다.
     if (path === "/me/resume" && req.method === "POST") {
-      const failResume = () => {
+      const failResume = (why) => {
+        console.log("[resume] expired", why);
         // 티켓이 쓸모없어졌으면 그 자리에서 버린다 — 남겨 두면 사용자가 같은 실패를 반복한다.
         const r = json(env, req, { error: "재개 요청이 만료됐어요. 다시 로그인해 주세요" }, 401);
         r.headers.append("Set-Cookie", clearResumeCookie());
         return r;
       };
+      const leaving = () => {
+        const r = json(env, req, { error: "탈퇴가 아직 끝나지 않았어요" }, 503);
+        r.headers.append("Set-Cookie", clearResumeCookie());
+        return r;
+      };
       const raw = readCookie(req, RESUME_COOKIE);
-      if (!raw) return failResume();
+      if (!raw) return failResume("no_ticket");
       // 키가 없으면 **확인할 수 없다** — 통과시키지 않는다.
       if (!env.SIGNUP_STATE_KEY || !env.TOMBSTONE_KEY)
         return json(env, req, { error: "지금은 재개할 수 없어요. 잠시 뒤에 다시 시도해 주세요" }, 503,
           { "Retry-After": "60" });
-      const t = await takeResumeTicket(env, raw, Date.now());
-      if (!t) return failResume();
-      // **1회 소비가 먼저다.** 재개보다 뒤에 두면 같은 티켓으로 두 번 재개할 수 있고,
-      // 두 번째는 이미 풀린 정지를 다시 푸는 무해한 요청처럼 보이지만 실제로는
-      // 「사용자가 다시 정지한 계정」을 남이 되살리는 길이다.
-      // PRIMARY KEY 충돌 = 이미 쓴 티켓 → 그 자리에서 끝난다.
-      try {
-        await consumeSignupState(env, await stateTombstone(env, raw), t.exp);
-      } catch {
-        return failResume();
-      }
-      if (!(await resumeAccount(env, t.uid, t.provider, t.subject))) return failResume();
-      // 재개 **직후**의 자격을 읽어 그 세대로 발급한다. 그 사이에 누가 다시 정지시키면
-      // 발급 문장이 0행이 되어 `SessionRace` 로 끝난다 — 「재개는 됐는데 세션은 없다」가
-      // 「정지된 계정에 세션이 생겼다」보다 안전하다.
-      let token;
-      try {
-        const el = await loginEligibility(env, t.uid);
-        token = await newSession(env, t.uid, el ? Number(el.gen) : null);
-      } catch (e) {
-        if (!(e instanceof SessionRace)) throw e;
-        return json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409);
+      const now = Date.now();
+      const t = await takeResumeTicket(env, raw, now);
+      if (!t) return failResume(Number(raw.split(".")[1]) <= now ? "too_late" : "bad_seal");
+      // 살아 있는 탈퇴 일감이 있으면 티켓을 쓰지 않는다([R-RES-1] ③). 보장은 아래 묶음의 세대 대조가 한다.
+      if (await liveJob(env, t.uid)) return leaving();
+      const mark = await stateTombstone(env, raw);
+      const token = await resumeAccount(env, t, mark);
+      if (!token) {
+        const why = await resumeMiss(env, t, mark);
+        return why === "leaving" ? leaving() : failResume(why);
       }
       const r = json(env, req, { ok: true, resumed: true, via: t.provider });
       r.headers.append("Set-Cookie", setCookie(token));
@@ -3293,7 +3366,7 @@ async function route(req, env, rc) {
           //    그 사람에 관한 정보라, 친구에게도 알리지 않는다.
           const row = await env.DB.prepare(
             `SELECT b.words AS words, b.nickname AS name FROM friendships f
-               JOIN users o ON o.id = ?2 AND o.suspended_at IS NULL
+               JOIN users o ON o.id = ?2 AND o.suspended_at IS NULL AND o.leaving_at IS NULL
                LEFT JOIN books b ON b.user_id = ?2
               WHERE f.status = 'accepted'
                 AND ((f.requester_id = ?1 AND f.addressee_id = ?2)

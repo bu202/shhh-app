@@ -109,7 +109,7 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
 // **개수를 세지 않는다.** 코드에서 `env.X` 를 전부 긁어 분류하고, 각각이 어디에 적혀 있어야
 // 하는지를 본다. 코드가 새 값을 요구하는데 문서를 안 고치면 여기서 실패한다.
 {
-  const CODE = ["worker/index.js", "worker/ledger.js", "worker/ops.js", "worker/cleanup/index.js", "worker/note.js"];
+  const CODE = ["worker/index.js", "worker/ledger.js", "worker/ops.js", "worker/cleanup/index.js", "worker/note.js", "worker/leave.js"];
   const names = new Set();
   for (const f of CODE) {
     for (const m of R(f).matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)) names.add(m[1]);

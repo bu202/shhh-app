@@ -398,6 +398,7 @@ const body401 = async (res) => [res.status, JSON.stringify(await res.json()), [.
     // 회원 행이 사라지면 번호표도 함께 사라진다(ON DELETE CASCADE) — 우리 기록에는 「없음」으로 남는다.
     "u.id = user_id": { why: "missing", gone: true, prep: () => env.DB._db.prepare("DELETE FROM users WHERE id = ?").run(uid) },
     "u.suspended_at IS NULL": { why: "suspended", prep: () => env.DB._db.exec("UPDATE users SET suspended_at = 1"), undo: () => env.DB._db.exec("UPDATE users SET suspended_at = NULL") },
+    "u.leaving_at IS NULL": { why: "leaving", prep: () => env.DB._db.exec("UPDATE users SET leaving_at = 1"), undo: () => env.DB._db.exec("UPDATE users SET leaving_at = NULL") },
     "u.session_version = app_handoff_tickets.session_version": { why: "generation", prep: () => env.DB._db.exec("UPDATE users SET session_version = session_version + 1") },
     "{FENCE}": null,   // 유지보수 울타리 — 0행이 아니라 503 이다. 아래에서 따로 잰다
   };

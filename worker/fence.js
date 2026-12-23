@@ -57,11 +57,11 @@ const fenceSql = (e) => `EXISTS (SELECT 1 FROM write_fence WHERE id = 1 AND epoc
 //
 // 그래서 검사를 **문장 안**에 넣는다. 요구하는 것은 셋이다:
 //   ① 그 계정이 아직 있다      — 탈퇴가 끝난 뒤의 옛 요청을 막는다
-//   ② `suspended_at IS NULL`   — 처리정지가 끝난 뒤의 옛 요청을 막는다
+//   ② `suspended_at IS NULL`   — 처리정지가 끝난 뒤의 옛 요청을 막는다(`leaving_at` 도 같다 — 나가는 중)
 //   ③ 세대가 인증 당시와 같다  — 로그아웃(모든 기기)이 끝난 뒤의 옛 요청을 막는다
 // 셋 다 **쓰기와 같은 문장**이라 그 사이에 창이 없다.
 const actorSql = (u, g) =>
-  `EXISTS (SELECT 1 FROM users WHERE id = ${u} AND suspended_at IS NULL AND session_version = ${g})`;
+  `EXISTS (SELECT 1 FROM users WHERE id = ${u} AND suspended_at IS NULL AND leaving_at IS NULL AND session_version = ${g})`;
 
 // fence 불일치. 부르는 쪽은 이것을 **503** 으로 바꾼다(사용자 오류가 아니다).
 export class FenceMismatch extends Error {
@@ -71,7 +71,7 @@ export class FenceMismatch extends Error {
 // 행위자가 더 이상 유효하지 않다. `reason` 은 **부르는 쪽이 상태코드를 고르는 데만** 쓴다 —
 // 응답 본문에는 싣지 않는다(정지 시각·세대·uid 는 전부 내부값이다).
 //   "suspended"  그 계정이 처리정지 중이다        → 403 (다음 요청이 게이트에서 받는 답과 같다)
-//   "stale"      계정이 없거나 세대가 지났다       → 401 (로그아웃·탈퇴가 받는 답과 같다)
+//   "stale"      계정이 없거나 · 나가는 중이거나 · 세대가 지났다       → 401 (로그아웃·탈퇴가 받는 답과 같다)
 // ⚠️ 두 값을 가르는 것이 새로 알려주는 정보는 **없다** — 같은 사람이 요청을 한 번 더 보내면
 //    게이트가 정확히 같은 답을 준다. 가르지 않으면 로그아웃한 사람에게 「정지 중」이라고 말하게 된다.
 export class ActorGone extends Error {
@@ -126,10 +126,10 @@ async function fenceCurrent(raw, epoch) {
 async function classifyEmpty(raw, epoch, actor) {
   if (!(await fenceCurrent(raw, epoch))) throw new FenceMismatch();
   if (!actor) return;
-  const u = await raw.prepare("SELECT suspended_at AS s, session_version AS v FROM users WHERE id = ?")
+  const u = await raw.prepare("SELECT suspended_at AS s, session_version AS v, leaving_at AS l FROM users WHERE id = ?")
     .bind(actor.uid).first();
   if (u && u.s !== null && u.s !== undefined) throw new ActorGone("suspended");
-  if (!u || Number(u.v) !== Number(actor.gen)) throw new ActorGone("stale");
+  if (!u || u.l !== null || Number(u.v) !== Number(actor.gen)) throw new ActorGone("stale");
 }
 
 // 감싼 문장. `bind()` 로 받은 사용자 바인딩 **뒤에** epoch 을 붙인다.

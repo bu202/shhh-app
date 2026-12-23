@@ -11,6 +11,7 @@
 //    거기서는 「헤더가 없다」·「옛 값이다」를 손으로 만들어야 하기 때문이다.
 // ⚠️ 이미 헤더가 있거나 `b=` 가 있으면 **건드리지 않는다** — 테스트가 정한 값이 이긴다.
 import { BUILD_ID } from "../worker/build-id.js";
+import { APP_FIELD } from "../worker/app-contract.js";
 
 const Base = globalThis.Request;
 const HEADER = "x-shh-build";
@@ -19,11 +20,12 @@ class ContractRequest extends Base {
   constructor(input, init) {
     let url = typeof input === "string" ? input : (input && input.url) || "";
     // 로그인 시작은 최상위 이동이라 헤더를 못 쓴다 — 계약이 쿼리다.
-    if (/\/login\/[^/?#]+/.test(url) && !/[?&]b=/.test(url))
+    if (/\/login\/[^/?#]+/.test(url) && !/[?&]b=/.test(url) && !url.includes(APP_FIELD + "="))
       url += (url.includes("?") ? "&" : "?") + "b=" + encodeURIComponent(BUILD_ID);
     const next = init ? { ...init } : {};
     const h = new Headers((next.headers) || (typeof input === "object" && input ? input.headers : undefined) || {});
-    if (!h.has(HEADER)) h.set(HEADER, BUILD_ID);
+    // 앱 번호를 든 요청에는 더하지 않는다 — 두 칸이 다 있으면 서버가 거절한다([R-APP-13]).
+    if (!h.has(HEADER) && !h.has(APP_FIELD)) h.set(HEADER, BUILD_ID);
     next.headers = h;
     super(typeof input === "string" ? url : new Base(url, input), next);
   }

@@ -15,7 +15,8 @@
 //    `drained:true` 라고 답했다(T47b). 「크론이니까 예외」가 정확히 그 구멍이었다.
 import { withFence } from "../fence.js";
 import { DELETIONS_SWEEP_SQL, acquireLease, releaseLease, LEASE_MODES_CLEANUP,
-         pendingAlertCount, sweepCutoff, BACKUP_OBJECT_KEY, backupFroms } from "../ledger.js";
+         pendingAlertCount, sweepCutoff, BACKUP_OBJECT_KEY, backupFroms, CONFIRMED_RETENTION } from "../ledger.js";
+import { recoverJobs } from "../leave.js";
 
 // 무료 플랜의 scheduled Worker CPU 한도는 10ms 다. 한 번에 다 지우려다 시간 초과로
 // **매번 아무것도 못 지우는** 상태가 가장 나쁘다 — 대상별로 잘라 여러 번에 걸쳐 지운다.
@@ -24,6 +25,8 @@ const LIMIT = 200;
 // 정리가 낡았다고 볼 기준(= 주기의 2배). `/api/ready` 의 `cleanupStale` 과 같은 값을 쓴다.
 const PERIOD = 3600e3;
 
+// 맡아 둔 제공자 열쇠를 마지막 방문 뒤 얼마나 두나(`PWA3-16d` · 규칙 [R-PROV-2]).
+export const PROVIDER_KEY_KEEP = 30 * 86400e3;
 // 정리 대상 — 아래 목록이 원본이다. **`deletions` 를 지우는 문장은 C2 하나뿐이고, 그 WHERE 에는 반드시
 // `confirmed_at IS NOT NULL` 과 **백업 inventory 조건**이 들어간다.** 없으면 「삭제는 됐는데
 // 확정 기록만 실패한」 표식이 사라지거나, 아직 살아 있는 백업으로 되살아난 사람을 다시 지울
@@ -68,6 +71,19 @@ const JOBS = [
   ["lease_resolutions", "LEDGER",
    `DELETE FROM lease_resolutions WHERE lease_id IN
       (SELECT lease_id FROM lease_resolutions WHERE expires_keep < ? LIMIT ${LIMIT})`],
+  // C7 — 끝난 탈퇴 일감. 회원 번호는 끝날 때 이미 비웠고, 돌린 기록만 확정 표식과 같은 기간 남긴다.
+  //      ⛔ 안 끝난 일감은 여기 걸리지 않는다 — 남은 일감이 「아직 안 끝났다」의 유일한 증거다.
+  ["deletion_jobs", "LEDGER",
+   `DELETE FROM deletion_jobs WHERE job_id IN
+      (SELECT job_id FROM deletion_jobs WHERE state = 'done' AND done_at < ? LIMIT ${LIMIT})`,
+   (env, now) => [now - CONFIRMED_RETENTION]],
+  // C8 — 마지막 방문이 30일을 **넘긴** 회원의 제공자 열쇠([R-PROV-2] ②). 꼭 30일인 순간은 아직 아니다.
+  //      행은 지우지 않는다 — 열쇠 · 판 번호 · 날짜 셋을 한 문장으로 비우고 세션과 계정은 그대로 둔다.
+  // ponytail: last_login_at 에 인덱스가 없어 users 를 훑는다 — 회원이 수만을 넘으면 부분 인덱스를 더한다.
+  ["provider_keys", "DB",
+   `UPDATE users SET provider_token_enc = NULL, provider_token_key_version = NULL, last_login_at = NULL
+     WHERE id IN (SELECT id FROM users WHERE last_login_at < ? LIMIT ${LIMIT}) AND {FENCE}`,
+   (env, now) => [now - PROVIDER_KEY_KEEP]],
   // ⛔ **`write_leases` 를 지우는 대상은 없다.** 해제는 행을 지우므로(결정 A′) 표에 남아 있는
   //    행은 전부 **진행 중이거나 stale** 이고, 둘 다 「아직 안 끝났다」는 증거다. 시간이 지났다는
   //    이유로 지우면 그 증거가 사라져 복원 금지가 저절로 풀린다.
@@ -236,6 +252,8 @@ export async function runCleanup(env, now = Date.now()) {
       const r = await bind(binding).prepare(sql).bind(...args(env, now)).run();
       counts[name] = (r.meta && r.meta.changes) || 0;
     }
+    // 끊긴 탈퇴를 이어 끝낸다([R-DEL-4] — 손 명령에 맡기지 않는다). 주인 시간이 재지기 전에는 닫혀 있다.
+    const leaving = await recoverJobs(fenced, lease, now);
     // ⛔ C6 — 확정되지 않은 pending 은 **지우지 않는다. 세어서 알린다.**
     //    시간이 지나도 아무것도 저절로 해결되지 않는다: 계정이 살아 있으면 지우는 근거가 되고,
     //    계정이 없으면 지우는 순간 복원 때 그 사람이 되살아난다. 판정은 사람이 한다.
@@ -245,7 +263,7 @@ export async function runCleanup(env, now = Date.now()) {
     // ⚠️ **정리(삭제)가 다 끝난 뒤에 본다.** 앞에 두면 reconcile 하나가 실패할 때
     //    지울 수 있었던 것까지 못 지운다.
     const backups = await reconcileBackups(env, now);
-    const result = { counts, backups, openPending: await pendingAlertCount(env, now) };
+    const result = { counts, backups, leaving, openPending: await pendingAlertCount(env, now) };
     // ⛔ **일부 실패를 성공으로 적지 않는다.** 모르는 행·만료 초과·못 바꾼 행이 하나라도
     //    있으면 이 회차는 실패다 — `tick()` 이 연속 실패로 세고 `/api/ready` 의
     //    `cleanupAlert` 가 켜진다. 그것이 「아무도 안 보는 상태」를 막는 유일한 통로다.

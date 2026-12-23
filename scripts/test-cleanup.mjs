@@ -483,6 +483,15 @@ function seed(env, now) {
   env.LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL,"
     + " barrier_expires_at = NULL WHERE id = 1").run();
 
+  // ⑤-3. 끝내 안 되는 탈퇴 일감도 같은 경보다(설계서 §25-2 · 기준값은 test-leave 144f 가 잰다).
+  const stuck = (streak) => env.LEDGER._db.prepare(`INSERT INTO deletion_jobs (job_id, user_id, state, owner, owner_until,
+    fail_streak, created_at, updated_at) VALUES ('j', 'u', 'waiting', 'x', 1, ?, ?, 1)`).run(streak, Date.now());
+  stuck(2);
+  assert.equal((await ready(env)).cleanupAlert, false, t("T49: 두 번 실패한 탈퇴 일감에 벌써 경보가 켜졌다"));
+  env.LEDGER._db.exec("DELETE FROM deletion_jobs"); stuck(3);
+  assert.equal((await ready(env)).cleanupAlert, true, t("T49: ★ 갇힌 탈퇴 일감이 있는데 경보가 꺼져 있다"));
+  env.LEDGER._db.exec("DELETE FROM deletion_jobs");
+
   // ⑥ **「모른다」를 「괜찮다」로 읽지 않는다.** ledger 는 붙어 있는데 상태를 못 읽으면 경보다.
   const env3 = env0();
   const blind = { ...env3, LEDGER: { ...env3.LEDGER, _db: env3.LEDGER._db,

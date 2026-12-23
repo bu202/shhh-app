@@ -30,7 +30,7 @@ const t = (m) => { n++; return m; };
 // 「이 SQL 이 처음 나가는 순간」에 멈춘다. 멈춘 사이에 다른 요청을 **완주**시키고 나서 푼다.
 // 한 번만 문다(armed) — 그래야 정지 요청 자신이 자기 배리어에 걸리지 않는다.
 function barrier(db, match) {
-  let hit, release, armed = true;
+  let hit, release, armed = true, inBatch = false;
   const hitP = new Promise((r) => { hit = r; });
   const relP = new Promise((r) => { release = r; });
   const wrapped = {
@@ -38,13 +38,15 @@ function barrier(db, match) {
     prepare(sql) {
       const st = db.prepare(sql);
       if (!armed || !match(sql)) return st;
-      armed = false;
+      armed = false; inBatch = true;
       for (const k of ["first", "all", "run"]) {
         const orig = st[k].bind(st);
-        st[k] = async (...a) => { hit(); await relP; return orig(...a); };
+        st[k] = async (...a) => { inBatch = false; hit(); await relP; return orig(...a); };
       }
       return st;
     },
+    // 걸린 문장이 묶음에 실려 나가면 묶음째 멈춘다(세션 발급은 열쇠 · 방문일과 한 묶음이다).
+    async batch(list) { if (inBatch) { inBatch = false; hit(); await relP; } return db.batch(list); },
   };
   return { db: wrapped, hit: hitP, release };
 }

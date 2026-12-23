@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS users (
   birthdate_enc     TEXT,
   last_login_at     INTEGER,
   provider_token_enc TEXT,
-  provider_token_key_version TEXT
+  provider_token_key_version TEXT,
+  -- 나가는 중(migration 0012 · 규칙 [R-ST-9]). 차 있으면 `suspended_at` 과 상관없이 나가는 중이고 되돌아오지 않는다.
+  leaving_at        INTEGER
 );
 -- 같은 제공자 계정이 두 번 가입되면 단어장이 갈라진다.
 CREATE UNIQUE INDEX IF NOT EXISTS users_provider ON users(provider, provider_subject);

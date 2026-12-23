@@ -52,6 +52,9 @@ const req = (env, path, { method = "GET", token, origin = ORIGIN, cookies = {}, 
   return worker.fetch(new Request("https://api.test/api" + path,
     { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), env);
 };
+// 재개 티켓에는 **지금 세대**가 실린다(콜백이 하는 것과 같다).
+const ticketFor = (env, uid, provider, sub, now = Date.now()) => makeResumeTicket(env, uid, provider, sub,
+  env.DB._db.prepare("SELECT session_version AS v FROM users WHERE id = ?").get(uid).v, now);
 const dcount = (env, table, where = "", ...a) =>
   env.DB._db.prepare(`SELECT COUNT(*) n FROM ${table} ${where}`).get(...a).n;
 const cookieOf = (res, name) => (res.headers.getSetCookie()
@@ -249,7 +252,7 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   }
   // -- d. 재개하면 **되돌아온다.** 정지는 되돌릴 수 있는 상태다.
   {
-    const tk = await makeResumeTicket(env, B.uid, "naver", B.sub, Date.now());
+    const tk = await ticketFor(env, B.uid, "naver", B.sub);
     assert.equal((await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: tk } })).status,
       200, t("E2-1-d: 재개가 안 된다"));
     const list = await (await req(env, "/friends", { token: A.token })).json();
@@ -303,7 +306,7 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
     null, t("E4-a: 티켓 없는 요청이 정지를 풀었다"));
 
   // -- b. 정상 티켓 → 재개된다(막는 쪽만 재면 「영영 안 열리는」 회귀를 못 잡는다).
-  const ticket = await makeResumeTicket(env, A.uid, "kakao", A.sub, now);
+  const ticket = await ticketFor(env, A.uid, "kakao", A.sub, now);
   const ok = await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: ticket } });
   assert.equal(ok.status, 200, t("E4-b: 정상 티켓으로 재개가 안 된다"));
   assert.equal(env.DB._db.prepare("SELECT suspended_at FROM users WHERE id = ?").get(A.uid).suspended_at,
@@ -320,7 +323,7 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
     null, t("E4-c: ⛔ replay 로 정지가 풀렸다"));
 
   // -- d. 만료된 티켓.
-  const old = await makeResumeTicket(env, A.uid, "kakao", A.sub, now - 3600e3);
+  const old = await ticketFor(env, A.uid, "kakao", A.sub, now - 3600e3);
   assert.equal((await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: old } })).status, 401,
     t("E4-d: 만료된 티켓이 통했다"));
   assert.equal(await takeResumeTicket(env, old, now), null, t("E4-d: 만료 판정이 안 된다"));
@@ -329,9 +332,9 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   const other = await mkUser(env, "naver", "other-subject");
   env.DB._db.exec(`UPDATE users SET suspended_at = ${Date.now()} WHERE id = '${other.uid}'`);
   for (const [label, tk] of [
-    ["다른 uid", await makeResumeTicket(env, other.uid, "kakao", A.sub, Date.now())],
-    ["다른 subject", await makeResumeTicket(env, A.uid, "kakao", "wrong-subject", Date.now())],
-    ["다른 제공자", await makeResumeTicket(env, A.uid, "naver", A.sub, Date.now())],
+    ["다른 uid", await ticketFor(env, other.uid, "kakao", A.sub)],
+    ["다른 subject", await ticketFor(env, A.uid, "kakao", "wrong-subject")],
+    ["다른 제공자", await ticketFor(env, A.uid, "naver", A.sub)],
   ]) {
     const r = await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: tk } });
     assert.equal(r.status, 401, t(`E4-e: ⛔ ${label} 로 재개가 통했다`));
@@ -348,7 +351,7 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   //    왕복을 이어받지 않는다). ⚠️ 가입 state 에는 같은 검사가 있었는데(`test-signup` A6)
   //    여기에는 없었다 — 2026-09-04 Codex 독립 검토가 잡았다.
   {
-    const fresh = await makeResumeTicket(env, A.uid, "kakao", A.sub, now);
+    const fresh = await ticketFor(env, A.uid, "kakao", A.sub, now);
     assert.equal(await takeResumeTicket({ ...env, APP_ORIGIN: "https://evil.test" }, fresh, now), null,
       t("E4-h: ⛔ 다른 오리진에서 재개 티켓이 열렸다 — AAD 에 APP_ORIGIN 이 안 들어갔다"));
     // 막는 쪽만 재면 「영영 안 열리는」 회귀를 못 잡는다.
@@ -370,7 +373,7 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
 
   // -- i. CSRF.
   env.DB._db.exec(`UPDATE users SET suspended_at = ${Date.now()} WHERE id = '${A.uid}'`);
-  const tk2 = await makeResumeTicket(env, A.uid, "kakao", A.sub, Date.now());
+  const tk2 = await ticketFor(env, A.uid, "kakao", A.sub);
   const noOrigin = await worker.fetch(new Request("https://api.test/api/me/resume",
     { method: "POST", headers: { Cookie: "shh_rz=" + tk2 } }), env);
   assert.equal(noOrigin.status, 403, t("E4-i: Origin 없는 재개가 통했다"));

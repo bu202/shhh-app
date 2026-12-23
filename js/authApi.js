@@ -531,7 +531,8 @@ async function apiExchange(provider, code, state) {
       if (d && d.signupRequired) return { ok: false, kind: "signup_required" };
       // 앱에서 시작한 네이버 로그인(결정29-나). 이 화면은 앱에 결과를 넘길 수 없다 — 문장은 서버의 것을 쓴다.
       if (d && d.code === "app_provider_unavailable") return { ok: false, kind: "app_provider", message: d.error };
-      if (d && d.code === "login_retry") return { ok: false, kind: "retry", message: d.error };
+      // 둘 다 「다시 누르면 되는 실패」가 아니라 문장이 정해진 답이다 — 서버의 것을 쓴다.
+      if (d && (d.code === "login_retry" || d.code === "delete_in_progress")) return { ok: false, kind: "retry", message: d.error };
       return { ok: false, kind: "server" };
     }
     // 처음 오신 분 — 첫 가입 쪽지는 쿠키로 왔고 세션은 없다(조각 ③). **로그인 성공으로 읽지 않는다.**

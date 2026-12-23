@@ -434,12 +434,12 @@ function failOn(db, needle) {
   //      · `idv_subject_hmac` · `idv_key_version` — 본인확인 구분값의 **열쇠 있는 요약**과 그 열쇠 판. 원문이 아니다.
   //      · `birthdate_enc` — 본인확인이 준 생년월일을 **암호화한 값**. 저장 자체는 사용자 결정이다
   //        (2026-09-02 사용자 결정 1 · `docs/ROADMAP.md` 게이트 R6 · 2단계 결정서 §29-1a). 제공자 응답에서 오지 않는다.
-  //      · `last_login_at` — 앱이 만든 시각. · `provider_token_enc` · `provider_token_key_version` — 탈퇴 때 연결을
+  //      · `last_login_at` · `leaving_at`(탈퇴가 시작된 때) — 앱이 만든 시각. · `provider_token_enc` · `provider_token_key_version` — 탈퇴 때 연결을
   //        끊으려고 맡아 두는 제공자 열쇠의 **암호화한 값**과 그 판(설계서 §5-3 ㄱ).
   //      ⛔ 이름 · 전화번호 · 이메일 칸은 여전히 없다. 본인확인 응답의 이름 · 전화번호가 저장되지 않는지는
   //         그 응답을 받는 코드가 생기는 묶음 4 에서 아래 c 를 넓혀 잰다(T91 넓히기).
   assert.deepEqual(cols.sort(),
-    ["birthdate_enc", "created_at", "id", "idv_key_version", "idv_subject_hmac", "last_login_at", "provider",
+    ["birthdate_enc", "created_at", "id", "idv_key_version", "idv_subject_hmac", "last_login_at", "leaving_at", "provider",
      "provider_subject", "provider_token_enc", "provider_token_key_version", "session_version", "suspended_at"],
     t(`T91-b: users 표의 칸이 바뀌었다 — ${cols.join(",")}`));
 
@@ -504,7 +504,7 @@ function failOn(db, needle) {
 // 실제 왕복(위 T 묶음 전부)도 그 검사를 지나므로, 결과에서 값이 빠지면 거기서도 실패한다.
 {
   const ready = () => ({ kind: "ready", guest: "web", uid: 1, gen: 0, back: ORIGIN + "/", nonce: "n1",
-                         signedUp: false, resumeTicket: null, nextSeal: null });
+                         signedUp: false, resumeTicket: null, nextSeal: null, providerKey: null });
   assert.doesNotThrow(() => checkAuthResult(ready()), t("PWA4-B1-a: 정상 결과가 거절됐다"));
   // 약속한 칸 = 설계 목록 − 차이 표(묶음이 배정된 값).
   for (const k of AUTH_RESULT_FIELDS.filter((k) => !Object.hasOwn(AUTH_RESULT_PENDING, k))) {
@@ -527,6 +527,10 @@ function failOn(db, needle) {
     assert.throws(() => checkAuthResult(r), t("PWA4-B1-c: 숨은 칸이 더해졌는데 통과했다")); }
   { const r = ready(); delete r.uid; Object.defineProperty(r, "uid", { get: () => 1, enumerable: true });
     assert.throws(() => checkAuthResult(r), t("PWA4-B1-c: 읽을 때 계산되는 칸이 통과했다")); }
+  // 맡아 둘 열쇠는 계정과 세대를 아는 두 판정에만 실린다.
+  assert.doesNotThrow(() => checkAuthResult({ ...ready(), providerKey: "k1.a.b" }), t("PWA4-B6-a: 열쇠를 실은 정상 결과가 거절됐다"));
+  for (const bad of [{ gen: null }, { kind: "leaving" }, { providerKey: "" }, { kind: "signup_note", nextSeal: "NS" }])
+    assert.throws(() => checkAuthResult({ ...ready(), providerKey: "k1.a.b", ...bad }), t(`PWA4-B6-a: 열쇠를 실으면 안 되는 결과가 통과했다(${JSON.stringify(bad)})`));
   // 판정마다 그 판정이 쓰는 값이 실제로 차 있어야 한다.
   for (const [k, v] of [["uid", null], ["nonce", null], ["signedUp", null], ["back", null], ["back", ""],
                         ["gen", "0"], ["gen", NaN]])

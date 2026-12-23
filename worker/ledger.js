@@ -218,6 +218,8 @@ const FENCE = `EXISTS (SELECT 1 FROM write_leases l JOIN maintenance m ON m.id =
                         WHERE l.lease_id = ?LEASE
                           AND l.expires_at > ?NOW AND l.epoch = m.epoch)`;
 const fenced = (sql) => sql.replace(/\?LEASE/g, "?").replace(/\?NOW/g, "?");
+// 다른 파일의 ledger 쓰기가 붙이는 같은 조건. 바인딩 둘(lease.id, now)을 그 자리에 넘긴다.
+export const LEASE_GUARD_SQL = fenced(FENCE);
 
 export async function leaseAlive(env, lease, now = Date.now()) {
   assertLeaseContext(lease);
@@ -487,7 +489,8 @@ export async function ledgerAnswers(env) {
             + (SELECT COUNT(*) FROM rate_limits WHERE expires_at IS NOT NULL)
             + (SELECT COUNT(*) FROM transitions WHERE state IS NOT NULL)
             + (SELECT COUNT(*) FROM lease_resolutions WHERE expires_keep IS NOT NULL)
-            + (SELECT COUNT(*) FROM backups WHERE status IS NOT NULL) AS n`).first();
+            + (SELECT COUNT(*) FROM backups WHERE status IS NOT NULL)
+            + (SELECT COUNT(*) FROM deletion_jobs WHERE state IS NOT NULL) AS n`).first();
     return typeof r?.n === "number";
   } catch {
     return false;

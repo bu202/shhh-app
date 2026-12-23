@@ -411,6 +411,9 @@ const TXN_HASH = createHash("sha256").update(TXN_RAW).digest("base64url");
   for (const k of ['400|"형식이 올바르지 않아요"|error', '400|"형식이 올바르지 않아요"|error',
     '403|"허용되지 않은 요청이에요"|error', '503|"로그인이 아직 준비되지 않았어요"|error',
     '401|"로그인이 완료되지 않았어요. 다시 로그인해 주세요"|error']) add(k);
+  // 묶음 6(2026-12-23): 나가는 중의 답 자리 둘(탈퇴 · 재개). 재개가 한 묶음이 되어([R-RES-1]) 그 409 갈래는 없다.
+  add('503|"탈퇴가 아직 끝나지 않았어요"|error'); add('503|"탈퇴가 아직 끝나지 않았어요"|error');
+  drop('409|"로그인 상태가 바뀌었어요. 다시 로그인해 주세요"|error,raced');
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);
