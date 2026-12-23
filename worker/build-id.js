@@ -10,4 +10,4 @@
 //
 // ⚠️ 저장소에 커밋한다(`worker/policies.js` 와 같은 규칙). Pages 는 `functions/` 를 번들할 때
 //    이 파일을 그대로 읽으므로, 없으면 배포가 아니라 **import 에서** 죽는다.
-export const BUILD_ID = "v11-cfac143846d0";   // 빌드가 박는다: scripts/build.mjs stampBuildId()
+export const BUILD_ID = "v11-94eac363c472";   // 빌드가 박는다: scripts/build.mjs stampBuildId()

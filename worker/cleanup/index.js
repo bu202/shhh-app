@@ -24,7 +24,7 @@ const LIMIT = 200;
 // 정리가 낡았다고 볼 기준(= 주기의 2배). `/api/ready` 의 `cleanupStale` 과 같은 값을 쓴다.
 const PERIOD = 3600e3;
 
-// 대상 다섯 가지. **`deletions` 를 지우는 문장은 C2 하나뿐이고, 그 WHERE 에는 반드시
+// 정리 대상 — 아래 목록이 원본이다. **`deletions` 를 지우는 문장은 C2 하나뿐이고, 그 WHERE 에는 반드시
 // `confirmed_at IS NOT NULL` 과 **백업 inventory 조건**이 들어간다.** 없으면 「삭제는 됐는데
 // 확정 기록만 실패한」 표식이 사라지거나, 아직 살아 있는 백업으로 되살아난 사람을 다시 지울
 // 근거가 사라진다 — 둘 다 아무도 알아채지 못한다.
@@ -38,6 +38,12 @@ const JOBS = [
   ["sessions", "DB",
    `DELETE FROM sessions WHERE token_hash IN
       (SELECT token_hash FROM sessions WHERE expires_at < ? OR revoked_at IS NOT NULL LIMIT ${LIMIT})
+      AND {FENCE}`],
+  // C6 — 앱 번호표(PWA-4 묶음 5 · 설계서 §5-3 ㄴ). 수명이 지난 행은 어느 번호표로도 통하지 않는다.
+  //      ⚠️ 「쓴 표시」도 함께 사라진다 — 만료 조건이 소비 문장에도 있어 다시 쓰이지 않는다.
+  ["app_handoff_tickets", "DB",
+   `DELETE FROM app_handoff_tickets WHERE ticket_hash IN
+      (SELECT ticket_hash FROM app_handoff_tickets WHERE expires_at < ? LIMIT ${LIMIT})
       AND {FENCE}`],
   // C4 — **2026-08-20 부터 ledger 다**(위협 49 · migration `0003`). 주 D1 의 같은 이름 표는
   //      남아 있지만 아무도 쓰지 않는다.

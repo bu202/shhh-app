@@ -185,7 +185,7 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
 
 // ══ 4-b. 제공자 검수 자료가 **코드가 만드는 복귀 주소**를 그대로 적었나 ══
 //
-// 왜(2026-08-25 · 결함 D·F): 콘솔에 등록하는 Redirect URI 는 `redirectUri()` 가 만드는 문자열과
+// 왜(2026-08-25 · 결함 D·F): 콘솔에 등록하는 Redirect URI 는 돌아갈 주소 지도(`RETURN_MAPS`)가 만드는 문자열과
 // **한 글자도 다르면 안 된다** — 다르면 제공자가 거부한다(카카오 `KOE006`). 그 문자열의
 // 원본이 `APP_URL` 에서 `APP_ORIGIN` 파생으로 바뀌었으므로, 두 벌이 갈리는지 여기서 잰다.
 // ⚠️ **비밀값 목록을 이 문서들에 요구하지 않는다.** 여기는 「남의 콘솔에 무엇을 넣나」이고,
@@ -325,4 +325,4 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
 
 console.log(`test-config: ${n}개 통과 — 설정이 가리키는 파일 실재 · 배포 설정에 placeholder 0건 · `
   + `정리 Worker 바인딩·cron·비공개 · 코드의 env 이름이 설정과 문서 5곳에 전부 등재 · `
-  + `필수 바인딩 없이 배포 준비됨으로 안 읽힘 · runbook 필수 절차 15종 · 제공자 검수 자료의 복귀 주소 = redirectUri() · 폐지된 APP_URL 요구 0건 · 카카오 비즈앱 단정 0건`);
+  + `필수 바인딩 없이 배포 준비됨으로 안 읽힘 · runbook 필수 절차 15종 · 제공자 검수 자료의 복귀 주소 = RETURN_MAPS · 폐지된 APP_URL 요구 0건 · 카카오 비즈앱 단정 0건`);

@@ -97,7 +97,7 @@ npx wrangler pages deploy --project-name shhh-app --branch main
 | **`TURNSTILE_SITE_KEY`** | `wrangler.jsonc` vars | 가입 화면이 위젯을 못 그린다 → 가입 준비 안 됨. **공개 값이다**(브라우저에 박히도록 설계된 값) |
 | `KAKAO_ID` `KAKAO_SECRET` `NAVER_ID` `NAVER_SECRET` `GOOGLE_ID` `GOOGLE_SECRET` | 시크릿 | 그 제공자 버튼이 안 뜬다 |
 | `MASTER_UIDS` | 시크릿 | 아무도 마스터가 아니다 |
-| `DEV_ORIGINS` | 시크릿(**개발 Worker 에만**) | 로컬·LAN 주소로 로그인 못 한다(운영에는 넣지 않는다) |
+| `DEV_ORIGINS` | 시크릿(**개발 Worker 에만**) | 로컬·LAN 화면이 서버를 못 부른다(운영에는 넣지 않는다). 로그인은 https 주소에서만 된다 — 쿠키에 `Secure` 가 붙어 있어 http 로컬 화면의 로그인은 지원하지 않는다 |
 | `DEV_RATE_LIMIT` | **로컬 전용**(`.dev.vars`·테스트) | 계정 라우트가 **DB 를 만지기 전에 503** — 아래 「남용 방어」 참조 |
 | **`EDGE_GUARD`** (`waf` 또는 `ratelimit`) | `wrangler.jsonc` vars | 계정 라우트가 열리지 않는다. **선언되지 않은 방어를 있다고 보지 않는다**(위협 52·55). **지금 이 프로젝트에는 없다** |
 | `RL` (엣지 레이트리밋 바인딩) | `wrangler.jsonc` | `EDGE_GUARD="ratelimit"` 인데 없거나 `limit()` 이 함수가 아니면 계정 라우트가 열리지 않는다. **Pages Functions 에는 못 붙인다** |

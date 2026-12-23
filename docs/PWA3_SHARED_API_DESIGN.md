@@ -3518,6 +3518,7 @@ CREATE INDEX IF NOT EXISTS admin_reads_at ON admin_reads(read_at);
 | 400 | `human_check_required_signup` | 사람 확인이 필요해요. 다시 가입해 주세요. | ○ | ○ |
 | 400 | `login_canceled` | 취소됐어요 | ○ | ○ |
 | 400 | `login_failed` | 로그인에 실패했어요 | × | ○ |
+| 403 | `app_provider_unavailable` | 앱에서는 아직 네이버 로그인을 할 수 없어요. 다른 방법으로 로그인해 주세요 | ○ | ○ |
 | 500 | `signup_failed` | 가입에 실패했어요 | × | ○ |
 | 502 | `login_retry` | 로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요 | ○ | × |
 | 503 | `login_disabled` | 로그인이 아직 준비되지 않았어요 | ○ | × |

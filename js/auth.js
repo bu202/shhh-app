@@ -872,6 +872,8 @@ if (typeof document !== "undefined") {
       openResume();
       return false;
     }
+    // 제공자가 잠깐 답을 못 했다 — 거절당한 것이 아니다. 문장은 서버의 `login_retry` 와 같다.
+    if (status === "retry") { takeNonce(); toast("로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요"); return false; }
     if (status !== "ok") { takeNonce(); toast("로그인에 실패했어요. 다시 시도해 주세요."); return false; }
     const mine = takeNonce();
     if (!mine || n !== mine) {
@@ -917,7 +919,18 @@ if (typeof document !== "undefined") {
         openSignup(BACK[r.kind]);
         return false;
       }
-      toast(r.kind === "timeout" || r.kind === "network"
+      // 앱에서 시작한 네이버 로그인 — 잠깐 뜨는 알림이 아니라 화면 전체의 안내 한 장이다(결정29-나).
+      // 여기는 앱이 연 인증 창이라 이 화면에서 할 일이 없다. 그래서 버튼도 없다.
+      if (r.kind === "app_provider") {
+        GATE_TAKEN = true;
+        const { box } = gateBox();
+        const p = document.createElement("p");
+        p.className = "hint"; p.textContent = "이 창을 닫고 앱으로 돌아가 주세요.";
+        gateCard(box, r.message).appendChild(p);
+        box.hidden = false;
+        return false;
+      }
+      toast(r.kind === "retry" ? r.message : r.kind === "timeout" || r.kind === "network"
         ? "연결이 안 돼요. 인터넷에 연결된 뒤 다시 로그인해 주세요."
         : "로그인에 실패했어요. 다시 시도해 주세요.");
       return false;

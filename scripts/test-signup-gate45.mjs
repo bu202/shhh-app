@@ -8,7 +8,8 @@ import "./_workers-shim.mjs";
 import "./_build-contract.mjs";
 import assert from "node:assert";
 import fs from "node:fs";
-import worker, { APP_SIGNUP_SLOT } from "../worker/index.js";
+import worker from "../worker/index.js";
+import { APP_SIGNUP_SLOT, APP_TICKET_SLOT, APP_ERROR_SLOT } from "../worker/app-contract.js";
 import { openNote, guestHash, age14Ok, GATE6, NOTE_TTL } from "../worker/note.js";
 import { makeD1, makeLedger } from "./_d1.mjs";
 

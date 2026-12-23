@@ -102,7 +102,7 @@
 | 시크릿 | **`DELETION_KEY`** | Pages | 계정 삭제 503 |
 | 시크릿 | `KAKAO_ID` `KAKAO_SECRET` `NAVER_ID` `NAVER_SECRET` `GOOGLE_ID` `GOOGLE_SECRET` | Pages | 그 제공자 버튼이 안 뜬다 |
 | 시크릿 | `MASTER_UIDS` | Pages | 아무도 마스터가 아니다 |
-| 시크릿 | `DEV_ORIGINS` | **개발 Worker 에만** | 로컬·LAN 로그인이 안 된다. ⛔ **운영에 넣지 않는다** — 넣으면 `/api/login/kakao?return=http://192.168.…` 로 세션이 같은 와이파이의 남의 서버로 간다 |
+| 시크릿 | `DEV_ORIGINS` | **개발 Worker 에만** | 로컬·LAN 화면이 서버를 못 부른다(CORS). ⛔ **운영에 넣지 않는다** — 지금 배포된 옛 코드에서는 넣으면 `/api/login/kakao?return=http://192.168.…` 로 세션이 같은 와이파이의 남의 서버로 간다. 로컬 코드에서는 로그인 뒤 돌아갈 주소는 이 값과 상관없이 늘 `APP_ORIGIN` 하나다(2026-12-23 · PWA-4 묶음 5) — 로그인은 https 주소에서만 된다 — 쿠키에 `Secure` 가 붙어 있어 http 로컬 화면의 로그인은 지원하지 않는다 |
 | 변수 | `APP_ORIGIN` | `wrangler.jsonc` | 복귀 주소 검증이 안 선다. **origin 만** — 네이버 복귀 주소도 여기서 파생한다(별도 `APP_URL` 폐지) |
 | 변수 | **`EDGE_GUARD`** (`waf` 또는 `ratelimit`) | `wrangler.jsonc` | **계정 라우트가 전부 503** — 선언되지 않은 방어를 있다고 보지 않는다(위협 52·55). 모드별 절차는 §13-2 |
 | 바인딩 | `RL`(엣지 레이트리밋) | `wrangler.jsonc` | `EDGE_GUARD="ratelimit"` 인데 없거나 `limit()` 이 함수가 아니면 **`none` 으로 떨어져 계정 라우트 503**. ⚠️ **Pages Functions 에는 못 붙인다**(§13) |

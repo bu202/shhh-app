@@ -31,6 +31,10 @@ import { overdueResolutions, barrierAlert } from "./ledger.js";
 // 빌드가 만들어 박는 값. **손으로 고치지 않는다** — `scripts/build.mjs` 가 다시 쓰고
 // `scripts/test-dist.mjs` 가 서버 값과 화면 값이 같은 원본에서 나왔는지 대조한다.
 import { BUILD_ID } from "./build-id.js";
+import { API_VERSION } from "./api-version.js";
+import {
+  APP_RETURN_PATH, APP_SESSION_PATH, APP_FIELD, APP_VERIFIER_HASH_FIELD, APP_TICKET_SLOT, APP_ERROR_SLOT,
+} from "./app-contract.js";
 import {
   TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash,
   claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
@@ -90,9 +94,10 @@ const isProvider = (n) => typeof n === "string" && Object.prototype.hasOwnProper
 
 // 앱 주소는 env.APP_ORIGIN 하나. 로컬 개발(localhost·LAN)은 **개발용 Worker 에서만** 연다.
 //
-// ⚠️ 이 함수는 CORS 와 **로그인 복귀 주소**를 둘 다 정한다. 운영에서 LAN 을 열어 두면
-// `/login/kakao?return=http://192.168.1.9:8000` 로 세션 토큰이 남의 서버로 간다 —
-// 같은 와이파이(카페·기숙사)에 있는 사람이 링크 하나로 남의 계정을 가져갈 수 있다.
+// ⚠️ 이 함수는 CORS 와 상태 변경 요청의 출처 검사를 정한다. **로그인 복귀 주소는 여기서 안 정한다**
+// (2026-12-23 · 묶음 5) — 그것은 늘 `APP_ORIGIN` 이다(`RETURN_MAPS`). 예전에는 둘을 다 정해서, 운영에서 LAN 을
+// 열어 두면 `/login/kakao?return=http://192.168.1.9:8000` 로 로그인이 남의 서버로 돌아갔다.
+// 로컬에서 로그인까지 보려면 개발 Worker 의 `APP_ORIGIN` 을 그 화면 주소(`http://localhost:<포트>`)로 둔다.
 // 켜려면 개발 Worker 에만 `wrangler secret put DEV_ORIGINS`(=1). **wrangler.jsonc 에 적지 않는다** —
 // 비어 있으면 앱 주소 하나만 허용한다(기본값이 안전한 쪽).
 // **앱 주소의 단일 원본.** 값이 origin 인지 여기서 한 번만 검증하고, 복귀 주소·CORS·
@@ -142,7 +147,7 @@ const logSafe = (v, max = 80) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+
 const cors = (env, req) => {
   const o = req.headers.get("Origin");
   return allowed(env, o)
-    ? { ...SEC, "Access-Control-Allow-Origin": o, "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Shh-Build,X-Shh-Guest", "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS" }
+    ? { ...SEC, "Access-Control-Allow-Origin": o, "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Shh-Build,X-Shh-Guest,X-Shh-App", "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS" }
     : { ...SEC };
 };
 
@@ -201,10 +206,13 @@ export const ERROR_CODES = Object.freeze({
   "로그인이 아직 준비되지 않았어요": "login_disabled",
   "지금은 로그인할 수 없어요": "login_unavailable",
   "취소됐어요": "login_canceled",
-  // ⚠️ 설계는 이 답을 둘로 가른다(정상 거절 400 `login_failed` · 잠깐 안 됨 502 `login_retry` ·
-  //    [R-PROV-4]). 지금은 둘이 한 답(502)이고 가르는 것은 뒤 묶음 몫이다 — 이 묶음은 숫자를
-  //    안 바꾸므로 지금 문장의 이름표만 붙인다.
+  // 제공자가 정상 응답으로 거절하면 `login_failed`(400), 답을 못 받았으면 `login_retry`(502) 다([R-PROV-4] ③).
   "로그인에 실패했어요": "login_failed",
+  "로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요": "login_retry",
+  // 네이버는 웹 화면으로 돌아와 앱에 번호표를 넘길 길이 없다(결정29-나).
+  "앱에서는 아직 네이버 로그인을 할 수 없어요. 다른 방법으로 로그인해 주세요": "app_provider_unavailable",
+  // 번호표가 안 통하는 이유는 전부 이 한 답이다([R-ERR-6]). 진짜 이유는 우리 기록에만 남는다.
+  "로그인이 완료되지 않았어요. 다시 로그인해 주세요": "ticket_invalid",
   "아직 가입하지 않으셨어요": "signup_required",
   // ⚠️ 문장은 옛 판이다 — 새 문장으로 바꾸는 것은 묶음 4 다([R-ERR-8] · 계획 §7).
   "이미 처리된 가입 요청이에요. 다시 시작해 주세요": "signup_state_used",
@@ -523,9 +531,19 @@ const dbAnswers = async (env) => {
 // ⛔ **인증 값이 아니다.** 흉내낼 수 있고, 흉내내도 인증·CSRF·readiness 는 그대로 막는다.
 // g 는 **기기가 만든 짝 열쇠의 요약**이다(결정15-가 · 조각 ③). 원문은 기기에만 있고, 서버는 가입 관문에서
 // 원문을 처음 본다. 요약이라 읽혀도 되는 값이고, 없으면 빈 값 — 로그인은 그대로 되고 첫 쪽지만 안 나간다.
-export const makeState = async (env, provider, back, nonce, txn, build = BUILD_ID, g = "") => {
+//
+// **손님 종류와 지도 판 번호**(PWA-4 묶음 5 ⑤-1 · 설계서 [R-APP-7]). 돌아갈 주소는 표에 싣지 않는다 —
+// `RETURN_MAPS` 의 그 판이 계산한다. 그래서 인가 때와 콜백 때의 주소가 글자까지 같다.
+//   guest  web · app. 여기 적힌 값만 믿는다 — 주소의 힌트나 들어온 문으로 짐작하지 않는다
+//   map    표를 만들 때 본 지도 판. 배포가 새 판을 올려도 이 표는 옛 판으로 계산한다
+//   vh     앱이 이번 로그인에서 새로 만든 검증자의 요약(앱 손님만). 원문은 앱에만 있다
+// ⛔ **시작한 화면의 주소도 싣지 않는다**(2026-12-23 회의 16). 개발용 Worker 는 `APP_ORIGIN` 을 자기 화면
+//    주소로 둔다 — 지도가 그 값 하나로 계산하므로 개발만의 예외가 표에 생기지 않는다.
+// 모르는 손님 종류 · 모르는 지도 판은 **못 읽은 표**다 — 웹으로 짐작해 채우지 않는다.
+export const makeState = async (env, { provider, nonce = "", txn = "", b = BUILD_ID, g = "",
+                                       guest = "web", map = returnMapNow(), vh = "" }) => {
   const body = b64u(ENC.encode(JSON.stringify(
-    [provider, back, Date.now() + 600e3, nonce || "", txn || "", build, g || ""])));
+    [provider, Date.now() + 600e3, nonce, txn, b, g, guest, map, vh])));
   return body + "." + (await sign(env, body));
 };
 
@@ -537,10 +555,13 @@ async function takeState(env, state) {
   if (!(await sameSecret(await sign(env, body), state.slice(i + 1)))) return null;
   let p;
   try { p = JSON.parse(new TextDecoder().decode(unb64u(body))); } catch { return null; }
-  const [provider, back, exp, nonce, txn, build, g] = p;
+  const [provider, exp, nonce, txn, b, g, guest, map, vh] = p;
   if (!(Date.now() < exp)) return null;
-  return { provider, back, nonce: nonce || "", txn: txn || "", b: build || "",
-           g: typeof g === "string" && GUEST_HASH_RE.test(g) ? g : "" };
+  if ((guest !== "web" && guest !== "app") || !Object.hasOwn(RETURN_MAPS, map)) return null;
+  // 검증자 요약 없는 앱 표는 번호표를 묶을 데가 없다 — 못 읽은 표로 끝낸다.
+  if (guest === "app" && !GUEST_HASH_RE.test(vh)) return null;
+  return { provider, nonce: nonce || "", txn: txn || "", b: b || "",
+           g: typeof g === "string" && GUEST_HASH_RE.test(g) ? g : "", guest, map, vh: vh || "" };
 }
 
 // ── 정책 문서와 가입 기록 ────────────────────────────────────────────────
@@ -767,10 +788,6 @@ const clearTxn = () => `${TXN}=; ${ATTRS}; Max-Age=0`;
 const SIGNUP_COOKIE = "shh_g";
 const setSignupCookie = (note) => `${SIGNUP_COOKIE}=${note}; ${ATTRS}; Max-Age=${NOTE_TTL / 1000}`;
 const clearSignupCookie = () => `${SIGNUP_COOKIE}=; ${ATTRS}; Max-Age=0`;
-// 앱 손님이 첫 가입 쪽지를 받는 복귀 조각의 칸 이름([R-SEAL-10] ② · 설계가 이 단계에 맡긴 이름 · 결정18-가):
-//   `/api/app/return#sg=<쪽지>` — 인수증 칸(`#rc=` · 설계서 §4-4)과 겹치지 않는다. ⛔ **이름만 정했다** —
-//   앱 손님이 쪽지를 받고 내고 돌려받는 길은 앱 화면 단계에서 연다. 그때까지 이 이름을 쓰는 코드는 없다.
-export const APP_SIGNUP_SLOT = "sg";
 // 표가 없거나 다르면 거짓. state 에 표가 안 실린 옛 왕복도 거짓이다(10분이면 다 만료된다).
 const bound = async (env, req, st) => !!st.txn && (await sameSecret(st.txn, await sha256(readCookie(req, TXN))));
 
@@ -1179,13 +1196,24 @@ async function readBody(req) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-// 제공자가 code 를 어디로 돌려보내는가. 여기서 만든 값과 **똑같은 문자열**을 토큰 교환에도 보내야
-// 한다 — 한 글자만 달라도 제공자가 거부한다. 그래서 두 곳이 이 함수 하나를 부른다.
+// ── 돌아갈 주소의 지도 ── **주소를 계산하는 자리는 여기 하나다**(설계서 [R-APP-7]).
+//   redirect  제공자가 code 를 돌려보내는 주소. 토큰 교환에도 **똑같은 문자열**을 보내야 한다 —
+//             한 글자만 달라도 제공자가 거부한다. 웹 · 앱 손님이 글자까지 같다(주소에 힌트를 안 붙인다)
+//   web · app 왕복이 끝난 뒤 손님을 돌려보내는 주소
+// ⚠️ **주소를 바꿀 때는 있는 판을 고치지 말고 새 판을 더한다.** 옛 판은 표 수명(10분)이 지난 뒤의
+//    배포에서 지운다 — 떠 있는 표가 옛 판으로 계산하고, 못 찾으면 그 로그인이 실패한다.
 // ⚠️ 네이버 몫은 **`APP_ORIGIN` 에서 파생한다**(2026-08-25 · 위협 67). 별도 변수를 두면
 //    그 변수가 준비도 계약 밖에 남아, 빠진 채로 `redirect_uri=undefined` 가 나간다.
 //    `loginPossible()` 이 이미 `appOrigin()` 을 확인하므로 여기 도달하면 null 이 아니다.
-const redirectUri = (env, origin, name) =>
-  P[name].viaApp ? appOrigin(env) + "/" : origin + "/api/cb/" + name;
+export const RETURN_MAPS = {
+  1: (env, origin, name) => ({
+    redirect: P[name].viaApp ? appOrigin(env) + "/" : origin + "/api/cb/" + name,
+    web: appOrigin(env) + "/",
+    app: appOrigin(env) + "/api" + APP_RETURN_PATH,
+  }),
+};
+const returnMapNow = () => Math.max(...Object.keys(RETURN_MAPS).map(Number));
+const returnMap = (env, origin, name, v) => RETURN_MAPS[v](env, origin, name);
 
 // code → 세션 토큰. /cb(카카오·구글)와 /exchange(네이버) 둘 다 이 함수를 쓴다 —
 // 흐름이 갈려도 **토큰 교환과 사용자 판별은 한 곳**이어야 한쪽만 고치는 실수가 안 난다.
@@ -1202,9 +1230,10 @@ const redirectUri = (env, origin, name) =>
 //    허용 목록을 두면 제공자가 `text/plain` 으로 바꾸는 날 로그인이 통째로 죽는다 —
 //    막는 것은 없고 잃는 것만 있는 검사다(scripts/test-friends.mjs 104 가 이 판단을 잠근다).
 const MAX_PROVIDER_BODY = 65536;
-const jsonFetch = async (url, init) => {
+const jsonFetch = async (url, init, onStatus) => {
   try {
     const r = await fetch(url, { ...init, signal: AbortSignal.timeout(10000) });
+    onStatus?.(r.status);
     if (tooBig(r.headers, MAX_PROVIDER_BODY)) { await r.body?.cancel(); return null; }
     const text = await readCapped(r.body, MAX_PROVIDER_BODY);
     return text === null ? null : JSON.parse(text);
@@ -1257,18 +1286,22 @@ async function turnstileOk(env, req, token) {
   return r.action === TURNSTILE_ACTION && r.hostname === want;
 }
 
-async function verifyProvider(env, origin, name, code, state) {
+// 실패는 둘로 가른다([R-PROV-4] ③): `rejected` 는 제공자가 **정상 응답으로 거절**한 것(만료 · 이미 쓴
+// 코드 포함)이고, `retry` 는 답을 못 받았거나 믿을 수 없는 것(네트워크 · 시간 초과 · 깨진 본문 · 제공자
+// 서버 오류 · 열쇠 없는 성공 답 · 회원번호 없음)이다. 어느 쪽도 통과가 아니다.
+async function verifyProvider(env, redirect, name, code, state) {
   const p = P[name];
   const { id, secret } = creds(env, name);
   const form = new URLSearchParams({
     grant_type: "authorization_code", client_id: id, code, state,
-    redirect_uri: redirectUri(env, origin, name),
+    redirect_uri: redirect,
   });
   if (secret) form.set("client_secret", secret);   // 카카오는 보안 설정을 꺼두면 없어도 된다
+  let status = 0;
   const tr = await jsonFetch(p.token, {
     method: "POST", body: form,
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-  });
+  }, (s) => { status = s; });
   // 로그에는 **제공자가 준 오류 코드까지만** 남긴다. 응답 본문을 통째로 찍으면 토큰·회원번호가
   // 운영 로그로 새는데, 고치는 데 필요한 건 어느 제공자가 무슨 코드로 거절했나뿐이다.
   // ⚠️ 오류 코드도 **제공자가 쓴 문자열**이다. 길이를 우리가 정하지 않으면 남의 서버가
@@ -1276,13 +1309,13 @@ async function verifyProvider(env, origin, name, code, state) {
   const why = (o, ...keys) => logSafe(keys.map((k) => o && o[k]).find(Boolean) || "no-json");
   if (!tr || !tr.access_token) {
     console.log("[exchange] token fail", name, why(tr, "error", "error_code"));
-    return null;
+    return { fail: tr && status < 500 && (tr.error || tr.error_code) ? "rejected" : "retry" };
   }
   const me = await jsonFetch(p.me, { headers: { Authorization: "Bearer " + tr.access_token } });
   const who = me && p.uid(me);
   if (!who) {
     console.log("[exchange] me fail", name, why(me, "error", "message"));
-    return null;
+    return { fail: "retry" };
   }
   // ⚠️ **여기서 계정을 만들지 않는다.** 예전에는 이 자리가 곧 가입이었다 —
   //    로그인 버튼 한 번이 약관도 연령 확인도 없이 계정을 만들었다.
@@ -1650,7 +1683,10 @@ const maintPage = (env) => noticePage(env, {
 });
 
 export const BUILD_HEADER = "x-shh-build";
-const ALWAYS_OPEN = [/^\/health$/, /^\/ready$/, /^\/policies$/];
+// 손님 종류마다 대조할 번호(설계서 §4-11). 웹 번호는 빌드가 만들고, 앱 번호는 사람이 올린다.
+const CONTRACT = Object.freeze({ web: BUILD_ID, app: API_VERSION });
+// 앱 복귀 문(`/app/return`)도 어느 저장소를 안 만지는 고정 화면이라 늘 열려 있다.
+const ALWAYS_OPEN = [/^\/health$/, /^\/ready$/, /^\/policies$/, new RegExp(`^${APP_RETURN_PATH}$`)];
 
 // ⚠️ **모드별 허용을 전부 적는다.** 예전에는 마지막 줄이 `return MAINT_READS.some(...)` 이라
 //    **모르는 모드의 기본값이 「읽기 허용」**이었다 — `unbound`(ledger 미바인딩)가 그 자리로
@@ -1698,6 +1734,10 @@ const ROUTES = [
   [/^\/signup\/terms$/, ["POST"], false, "signup", false, "header"],
   [/^\/signup\/finish$/, ["POST"], true, "signup", false, "header"],
   [new RegExp(`^/(?:cb|exchange)/(?:${PROVIDER_RE})$`), ["GET"], true, "login", false, "state"],
+  // 앱 다리. 복귀 문은 앱이 깔려 있으면 운영체제가 가로채 여기까지 오지 않는다 — 아무 저장소도 안 만진다.
+  [new RegExp(`^${APP_RETURN_PATH}$`), ["GET"], false, null, false, null],
+  // 번호표 → 세션. 세션이 없는 자리이고, 세션을 만드는 자리라 버킷은 로그인과 같다.
+  [new RegExp(`^${APP_SESSION_PATH}$`), ["POST"], true, "login", false, "header"],
   [/^\/session$/, ["DELETE"], true, "write", true, "header"],
   [/^\/book$/, ["GET"], true, "read", true, "header"],
   [/^\/book$/, ["PUT"], true, "write", true, "header"],
@@ -1823,9 +1863,16 @@ export default {
     // ⚠️ `state` 방식(콜백)은 여기서 안 본다 — 제공자가 돌려보내는 자리라 헤더도 쿼리도
     //    우리 것이 아니다. 서명된 state 안의 값을 **제공자 호출 앞에서** 대조한다(아래 2a·2b).
     if (rt.compat === "header" || rt.compat === "query") {
-      const claimed = rt.compat === "header"
-        ? req.headers.get(BUILD_HEADER) : url.searchParams.get("b");
-      if (claimed !== BUILD_ID) {
+      const claim = (header, query) => (rt.compat === "header" ? req.headers.get(header) : url.searchParams.get(query));
+      const web = claim(BUILD_HEADER, "b"), app = claim(APP_FIELD, APP_FIELD);
+      // 두 칸을 다 적어 온 요청은 **대조하지 않고** 돌려보낸다(PWA3-30a) — 어느 한쪽으로 골라 읽으면
+      // 잘못 붙인 쪽이 조용히 다른 손님이 된다.
+      if (web !== null && app !== null)
+        return isNavPath(path) ? loginFailPage(env, "형식이 올바르지 않아요.", 400)
+          : json(env, req, { error: "형식이 올바르지 않아요" }, 400);
+      // 앱 칸이 있으면 앱 번호와, 아니면 웹 번호와 대조한다. 번호표 창구는 앱만 오므로 늘 앱 번호다.
+      const want = app !== null || path === APP_SESSION_PATH ? "app" : "web";
+      if ((want === "app" ? app : web) !== CONTRACT[want]) {
         // 426 Upgrade Required. 화면이 「앱을 새로고침해 주세요」로 바꿔 말한다.
         // ⛔ 응답에 서버 세대 말고는 아무것도 싣지 않는다.
         const msg = "앱이 오래된 판이에요. 새로고침하거나 앱을 다시 열어 주세요";
@@ -1833,7 +1880,7 @@ export default {
         // 나머지(계정 API)는 화면 코드가 받아 자기 말로 바꾼다.
         return isNavPath(path)
           ? updatePage(env, "로그인을")
-          : json(env, req, { error: msg, updateRequired: true, build: BUILD_ID }, 426);
+          : json(env, req, { error: msg, updateRequired: true, build: CONTRACT[want] }, 426);
       }
     }
 
@@ -1961,7 +2008,7 @@ export default {
       // fence 불일치는 **사용자 오류가 아니다.** 그 사이에 유지보수 전환이 있었다는 뜻이라
       // 503 으로 답하고 다시 오게 한다. 이 요청이 쓴 것은 없다(문장 안의 술어가 막았다).
       if (e instanceof FenceMismatch)
-        return json(env, req, { error: "잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요" }, 503,
+        return isNavPath(path) ? maintPage(env) : json(env, req, { error: "잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요" }, 503,
           { "Retry-After": "60" });
       // 행위자가 사라졌다 — 이 요청이 인증된 뒤에 정지·로그아웃·탈퇴가 **완료됐다**는 뜻이다.
       // ⛔ 이 요청은 아무것도 쓰지 않았다(문장 안의 술어가 막았다).
@@ -1977,6 +2024,10 @@ export default {
       //    요청이 죽었나뿐이라 id 자리를 `:id` 로 바꿔 찍는다. 예외 메시지도 200자에서 자른다
       //    (제공자 응답이 통째로 실려 오는 경우가 있다).
       console.log("[error]", pathTemplate(new URL(req.url).pathname), logSafe(e && e.message, 200));
+      // 최상위 이동이면 기계용 본문을 그리지 않는다([R-APP-11] · PWA3-25). 표를 못 읽은 실패와 **같은 화면**이고,
+      // 표를 읽은 뒤에 던졌어도 손님 종류는 「알 수 없음」 한 값으로 남긴다(시험 155a · 155f).
+      if (/^\/(?:cb|exchange)\//.test(path)) console.log("[auth] exception guest=unknown");
+      if (isNavPath(path)) return loginFailPage(env, AUTH_FAIL.state_invalid.m, 500);
       return json(env, req, { error: "잠시 문제가 생겼어요" }, 500);
     } finally {
       // ⚠️ **여기가 유일한 해제 자리다.** 해제에 실패해도 삼킨다 — 사용자 응답을 바꿀 이유가 없고,
@@ -1996,24 +2047,23 @@ export default {
 // 설계서 §4-3 목록 ↔ 결과 객체의 칸(순서도 그 표와 같다):
 //   결과 이름=kind · 손님 종류=guest · 계정 번호=uid · 자격 세대=gen · 돌아갈 주소=back ·
 //   앱이 준 확인용 값=nonce · 새 가입 여부=signedUp · 재개 표=resumeTicket · 다음 봉인 쪽지=nextSeal
-// ⚠️ 「앱이 준 확인용 값」을 지금의 `nonce`(로그인을 시작한 화면이 보내고 그대로 되받는 값)로 읽은 것은
-//    해석이다 — 묶음 5(앱 다리)에서 앱 전용 값이 따로 필요해지면 이 줄을 고친다.
+// 「앱이 준 확인용 값」= 로그인을 시작한 쪽이 실어 보낸 그 값 그대로. 웹은 화면이 되받아 대조하는 `n` 이고,
+// 앱은 번호표를 묶을 검증자의 요약(`vh`)이다.
 export const AUTH_RESULT_FIELDS = Object.freeze([
   "kind", "guest", "uid", "gen", "back", "nonce", "signedUp", "resumeTicket", "nextSeal",
 ]);
 // ⚠️ **아직 못 만드는 값과 그것을 채울 묶음**(docs/PWA4_IMPLEMENTATION_PLAN.md §5 · 결정 1-가).
 //    여기 적힌 값만 잠시 빠질 수 있고, 적히지 않은 값이 빠지면 `checkAuthResult` 가 던진다.
 //    ⛔ 이 표가 비기 전에는 `checkAuthResult` 를 「§4-3 충족」이라 부르지 않는다.
-export const AUTH_RESULT_PENDING = Object.freeze({ guest: 5 });
+export const AUTH_RESULT_PENDING = Object.freeze({});
 
+// 손님 종류의 기본값은 「알 수 없음」이다 — 표를 못 읽은 실패를 웹으로도 앱으로도 채우지 않는다(시험 155a).
 const authResult = (kind, v = {}) =>
-  ({ kind, uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, nextSeal: null, ...v });
+  ({ kind, guest: "unknown", uid: null, gen: null, back: null, nonce: null, signedUp: null, resumeTicket: null, nextSeal: null, ...v });
 
 // 판정 이름 → 창구가 내줄 것. `hash` 가 있으면 웹 창구는 `back#login=<hash>` 로 돌려보내고,
-// 없으면 사람이 읽는 안내 화면이다. 앱 창구는 언제나 JSON 이다.
-// ⚠️ `keepTxn` 은 **앱 창구가 거래 쿠키를 안 지우는** 갈래다 — 설계 결정 PWA3-10(표를 확인한 뒤의
-//    실패에서는 전부 지운다)과 **다르다.** 묶음 1 은 동작을 안 바꾸는 묶음이라 그대로 옮겼고,
-//    고치는 일은 묶음 5 몫이다(계획 §3). `outdated` 와 세션 경합(`raced`)의 앱 갈래도 같다.
+// 없으면 사람이 읽는 안내 화면이다. 교환 창구(/exchange)는 언제나 JSON 이다.
+// 앱 손님은 문장이 아니라 이름표를 앱 복귀 주소의 조각으로 받는다(`appReturn`).
 export const AUTH_FAIL = Object.freeze({
   state_invalid:       { s: 400, m: "로그인 요청이 만료됐어요. 다시 눌러 주세요." },
   back_not_allowed:    { s: 400, m: "허용되지 않은 주소예요" },
@@ -2021,10 +2071,12 @@ export const AUTH_FAIL = Object.freeze({
   provider_unready:    { s: 503, m: "로그인이 아직 준비되지 않았어요", hash: "fail" },
   login_unready:       { s: 503, m: "로그인이 아직 준비되지 않았어요", hash: "fail" },
   denied:              { s: 400, m: "취소됐어요", hash: "denied" },
-  provider_failed:     { s: 502, m: "로그인에 실패했어요", hash: "fail" },
+  provider_failed:     { s: 400, m: "로그인에 실패했어요", hash: "fail" },
+  provider_retry:      { s: 502, m: "로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요", hash: "retry" },
+  app_provider:        { s: 403, m: "앱에서는 아직 네이버 로그인을 할 수 없어요. 다른 방법으로 로그인해 주세요" },
   resume_unready:      { s: 503, m: "지금은 로그인할 수 없어요", hash: "fail" },
   signup_required:     { s: 404, m: "아직 가입하지 않으셨어요",
-                         extra: { signupRequired: true }, keepTxn: true, hash: "signup_required" },
+                         extra: { signupRequired: true }, hash: "signup_required" },
   signup_failed:       { s: 500, m: "가입에 실패했어요", hash: "fail" },
 });
 export const AUTH_KINDS = Object.freeze([...Object.keys(AUTH_FAIL), "outdated", "suspended", "ready", "signup_note"]);
@@ -2034,74 +2086,140 @@ export const AUTH_KINDS = Object.freeze([...Object.keys(AUTH_FAIL), "outdated", 
 // 잰다(PWA4 묶음 5 ⑤-0). 판정은 finishAuth 가 만들고, 여기는 이름을 응답으로 옮기기만 한다.
 export async function authWindowReply(env, req, url, path, name, raw) {
   const viaApp = path.startsWith("/exchange/");
-  const r = checkAuthResult(raw);
+  let r = checkAuthResult(raw);
+  // ⛔ 교환 창구는 웹 화면이 부르는 자리다. 앱 손님의 표로 여기서 끝까지 왔어도 세션을 심지 않는다 —
+  //    심으면 번호표(한 번 · 1분 · 검증자)를 통째로 건너뛴다.
+  if (r.guest === "app" && viaApp && r.kind === "ready") r = { ...r, kind: "app_provider" };
+  // 앱 손님이 제공자 콜백으로 돌아왔다 — 답은 앱 복귀 주소로의 이동이다. 이동이 있어야 앱이 주소를 받는다.
+  // 네이버 안내는 이동이 아니라 사람이 읽는 화면 한 장이다(결정29-나). 표의 손님 종류만 본다([R-APP-7]).
+  const toApp = r.guest === "app" && !viaApp && !!r.back && r.kind !== "app_provider";
+  const appReturn = (slot, v) => redir(`${r.back}#${slot}=${encodeURIComponent(v)}`);
+  // 거래 쿠키 규칙은 한 줄이다([R-APP-8]): **이 왕복의 것임을 확인했으면** 무엇으로 끝나든 지우고, 확인
+  // 못 했으면 손대지 않는다 — 방금 다른 탭에서 시작한 왕복의 쿠키일 수 있다.
+  const done = (res, ...cookies) => {
+    for (const c of cookies) res.headers.append("Set-Cookie", c);
+    if (r.kind !== "state_invalid" && r.kind !== "unbound") res.headers.append("Set-Cookie", clearTxn());
+    return res;
+  };
+  const failed = (kind) => console.log("[auth]", kind, name, "guest=" + r.guest);
 
-  if (r.kind === "outdated")
+  if (r.kind === "outdated") {
+    failed(r.kind);
+    if (toApp) return done(appReturn(APP_ERROR_SLOT, "client_outdated"));
     // ⚠️ 리다이렉트 갈래는 **조각이 아니라 화면**이다(2026-08-27 · 위협 83).
     //    `#login=outdated` 를 읽을 코드가 옛 세대에는 없다 — 사용자에게는 빈 화면이다.
     // ⚠️ 기준은 **경로**다(2026-08-28). `viaApp` 은 제공자 설정이라 「이 요청이 최상위
     //    이동으로 들어왔나」와 다른 질문이고, 둘을 섞으면 `/cb/naver` 같은 조합에서 갈린다.
-    return isNavPath(path)
+    return done(isNavPath(path)
       ? updatePage(env, "로그인을")
-      : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요",
-                         updateRequired: true, build: BUILD_ID }, 426);
-
-  if (r.kind === "suspended") {
-    const res = viaApp
-      ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
-      : redir(r.back + "#login=suspended");
-    res.headers.append("Set-Cookie", setResumeCookie(r.resumeTicket));
-    res.headers.append("Set-Cookie", clearTxn());
-    return res;
+      : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요", updateRequired: true, build: BUILD_ID }, 426));
   }
 
-  if (r.kind === "signup_note") {
-    // 가입 4 — 첫 쪽지를 가입 쿠키로 건넨다([R-SEAL-10] ② · 돌아가는 주소에는 싣지 않는다).
-    const res = viaApp ? json(env, req, { ok: true, signup: true })
-                       : redir(r.back + "#login=signup");
-    res.headers.append("Set-Cookie", setSignupCookie(r.nextSeal));
-    res.headers.append("Set-Cookie", clearTxn());
-    return res;
-  }
+  if (r.kind === "suspended")
+    return done(toApp ? appReturn(APP_ERROR_SLOT, "suspended_resume")
+      : viaApp ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
+      : redir(r.back + "#login=suspended"),
+      setResumeCookie(r.resumeTicket));
+
+  // 가입 4 — 첫 쪽지를 가입 쿠키로 건넨다([R-SEAL-10] ② · 돌아가는 주소에는 싣지 않는다). 웹 손님뿐이다(결정18-가).
+  if (r.kind === "signup_note")
+    return done(viaApp ? json(env, req, { ok: true, signup: true }) : redir(r.back + "#login=signup"),
+      setSignupCookie(r.nextSeal));
 
   if (r.kind !== "ready") {
+    failed(r.kind);
     // ⚠️ `error` 는 **제공자가 URL 에 실어 보낸 문자열**이다 — 길이도 내용도 우리 것이 아니다.
     if (r.kind === "denied" && !viaApp)
       console.log("[cb] no code", name, logSafe(url.searchParams.get("error")));
-    // 응답 모양이 갈린다. /exchange 는 앱이 fetch 하므로 JSON, /cb 는 브라우저가 직접
-    // 도착하므로 사람이 읽는 글이거나 리다이렉트다.
+    // 응답 모양이 갈린다. /exchange 는 화면이 fetch 하므로 JSON, /cb 는 브라우저가 직접
+    // 도착하므로 사람이 읽는 글이거나 리다이렉트다. 앱 손님은 이름표를 들고 앱으로 돌아간다.
     const f = AUTH_FAIL[r.kind];
-    const res = viaApp ? json(env, req, { error: f.m, ...f.extra }, f.s)
-                       : (f.hash ? redir(r.back + "#login=" + f.hash) : loginFailPage(env, f.m, f.s));
-    if (!(viaApp && f.keepTxn)) res.headers.append("Set-Cookie", clearTxn());
-    return res;
+    return done(toApp ? appReturn(APP_ERROR_SLOT, ERROR_CODES[f.m])
+      : viaApp ? json(env, req, { error: f.m, ...f.extra }, f.s)
+      : f.hash ? redir(r.back + "#login=" + f.hash) : loginFailPage(env, f.m, f.s));
   }
 
-  // 세션은 **판정이 끝난 뒤에만** 만든다.
+  // 세션 · 번호표는 **판정이 끝난 뒤에만** 만든다.
   let token;
   try {
-    token = await newSession(env, r.uid, r.gen);
+    token = toApp ? await issueTicket(env, r, name) : await newSession(env, r.uid, r.gen);
   } catch (e) {
     // ⛔ **자격이 사라졌다**(정지·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
     //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
     if (!(e instanceof SessionRace)) throw e;
-    if (viaApp)
-      return json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409);
-    const res = redir(r.back + "#login=fail");
-    res.headers.append("Set-Cookie", clearTxn());
-    return res;
+    failed("raced");
+    return done(toApp ? appReturn(APP_ERROR_SLOT, "session_stale")
+      : viaApp ? json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409)
+      : redir(r.back + "#login=fail"));
   }
+  // 앱 손님에게는 세션 쿠키 대신 번호표를 앱 복귀 주소의 조각으로 건넨다([R-APP-6] · PWA3-22).
+  if (toApp) return done(appReturn(APP_TICKET_SLOT, token));
   // 토큰을 **주소에도 본문에도 싣지 않는다.** 쿠키로 심는다 — 앱이 손에 쥐지 않으면
   // 「남에게 보낼 수 있는 로그인 링크」라는 것 자체가 만들어지지 않는다.
-  const okRes = viaApp
+  return done(viaApp
     ? json(env, req, { ok: true, n: r.nonce, signedUp: r.signedUp })
     : redir(r.back + "#login=ok&via=" + name + "&n=" + encodeURIComponent(r.nonce)
-            + (r.signedUp ? "&new=1" : ""));
-  okRes.headers.append("Set-Cookie", setCookie(token));
-  okRes.headers.append("Set-Cookie", clearTxn());   // 표는 한 번 쓰고 버린다
-  return okRes;
+            + (r.signedUp ? "&new=1" : "")),
+    setCookie(token));
 }
-// 돌아갈 주소를 아직 믿을 수 없는 판정(허용 목록 대조 전) — 이 둘만 `back` 이 비어도 된다.
+
+// ── 앱 번호표(설계서 §4-4 · §5-3 ㄴ · 규칙 [R-TIX-1] · [R-APP-9]) ─────────────────────────
+// 비유: 극장 직원이 신분을 확인한 뒤 **번호표 한 장**만 건넨다. 한 번만 쓰이고, 1분 뒤 못 쓰고,
+// 손님이 자기 반쪽(검증자 원문)을 함께 내야 통한다.
+// 다섯에 묶는다: 계정은 `user_id` 칸, 검증자는 `verifier_hash` 칸, 손님 종류(앱) · 제공자 · 돌아갈 주소는
+// 번호표의 요약 안이다 — 창구가 같은 요약을 다시 만들어 찾으므로 하나라도 다르면 그 행이 없다.
+// ⚠️ 수명 숫자의 원본은 이 상수 하나다(시험 116e).
+export const APP_TICKET_TTL = 60e3;
+const ticketHash = (rc, name, back) => sha256(JSON.stringify([rc, "app", name, back]));
+
+export async function issueTicket(env, r, name) {
+  const rc = mkToken();                         // 32바이트 무작위 — 읽어 낼 것이 없다
+  // 자격 확인과 INSERT 가 같은 문장이다 — `newSession()` 과 같은 까닭(위협 82). 세대도 행에서 읽어 박는다.
+  const ins = await env.DB.prepare(
+    `INSERT INTO app_handoff_tickets (ticket_hash, user_id, verifier_hash, session_version, expires_at)
+     SELECT ?, id, ?, session_version, ? FROM users
+      WHERE id = ? AND suspended_at IS NULL AND session_version = COALESCE(?, session_version) AND {FENCE}`)
+    .bind(await ticketHash(rc, name, r.back), r.nonce, Date.now() + APP_TICKET_TTL, r.uid, r.gen).run();
+  if (!(ins.meta && ins.meta.changes === 1)) throw new SessionRace();
+  return rc;
+}
+
+// 번호표를 세션으로 바꾼다. 안 통하면 null — 왜인지는 우리 기록에만 남긴다([R-ERR-6]).
+// ⛔ 「쓴 표시」와 「세션」이 한 묶음이다 — 한쪽만 된 상태가 없다. 두 문장을 잇는 것은 시각이 아니라 **이
+//    요청의 표식**(`mark`)이다: 시각은 두 요청이 같을 수 있다(시험 139c).
+export async function redeemTicket(env, { rc, verifier, name, backs }) {
+  const now = Date.now(), expires = now + SESSION_DAYS * 86400e3;
+  // 주소마다 요약이 다르므로 있는 행은 많아야 하나다. 어느 것인지 먼저 찾고 **한 번만** 바꾼다 —
+  // 차례로 바꿔 보면 성공한 로그인에 「없는 번호표」 기록이 함께 남는다.
+  const hashes = await Promise.all(backs.map((back) => ticketHash(rc, name, back)));
+  const found = await env.DB.prepare(
+    `SELECT ticket_hash AS h FROM app_handoff_tickets WHERE ticket_hash IN (${hashes.map(() => "?")}) AND {FENCE}`)
+    .bind(...hashes).first();
+  const [hash, vh, token] = [found ? found.h : hashes[0], await sha256(verifier), await mkSessionToken(env, expires)];
+  const mark = mkToken();
+  const [used] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE app_handoff_tickets SET consumed_at = ?, consumed_by = ?
+        WHERE ticket_hash = ? AND consumed_at IS NULL AND expires_at > ? AND verifier_hash = ?
+          AND EXISTS (SELECT 1 FROM users u WHERE u.id = user_id AND u.suspended_at IS NULL
+                        AND u.session_version = app_handoff_tickets.session_version)
+          AND {FENCE}`).bind(now, mark, hash, now, vh),
+    env.DB.prepare(
+      `INSERT INTO sessions (token_hash, user_id, session_version, expires_at)
+       SELECT ?, user_id, session_version, ? FROM app_handoff_tickets
+        WHERE ticket_hash = ? AND consumed_by = ? AND {FENCE}`).bind(await sha256(token), expires, hash, mark),
+  ]);
+  if (used.meta && used.meta.changes === 1) return token;
+  const t = await env.DB.prepare(
+    `SELECT t.consumed_at AS c, t.expires_at AS x, t.verifier_hash AS v, t.session_version AS g,
+            u.suspended_at AS s, u.session_version AS ug
+       FROM app_handoff_tickets t JOIN users u ON u.id = t.user_id WHERE t.ticket_hash = ? AND {FENCE}`)
+    .bind(hash).first();
+  console.log("[app-session] ticket_invalid", !t ? "missing" : t.c !== null ? "used" : !(t.x > now) ? "expired"
+    : t.v !== vh ? "verifier" : t.s !== null ? "suspended" : t.g !== t.ug ? "generation" : "unknown");
+  return null;
+}
+// 돌아갈 주소를 계산하지 못한 판정 — 이 둘만 `back` 이 비어도 된다.
 const AUTH_NO_BACK = new Set(["state_invalid", "back_not_allowed"]);
 
 // ⛔ **값이 하나라도 빠지면 던진다**(설계서 §4-3 · PWA3-8). 창구는 결과를 쓰기 전에 반드시 이것을 지난다.
@@ -2119,6 +2237,9 @@ export function checkAuthResult(r) {
       || got.some((k) => { const d = Object.getOwnPropertyDescriptor(r, k); return !("value" in d) || !d.enumerable; }))
     throw new Error(`finishAuth: 돌려준 칸 [${got.map(String)}] ≠ 약속한 칸 [${want}]`);
   if (!AUTH_KINDS.includes(r.kind)) throw new Error(`finishAuth: 모르는 판정 ${r.kind}`);
+  // 「알 수 없음」은 표를 못 읽은 판정에만 있고, 읽었으면 표에 적힌 그 종류여야 한다([R-APP-7]).
+  if (r.kind === "state_invalid" ? r.guest !== "unknown" : r.guest !== "web" && r.guest !== "app")
+    throw new Error(`finishAuth: ${r.kind} 의 손님 종류가 ${r.guest} 다`);
   const filled = (v) => typeof v === "string" && v !== "";
   if (!AUTH_NO_BACK.has(r.kind) && !filled(r.back))
     throw new Error(`finishAuth: ${r.kind} 에 돌아갈 주소가 없다`);
@@ -2144,45 +2265,51 @@ async function finishAuth(env, req, url, name) {
   const raw = url.searchParams.get("state");
   const st = await takeState(env, raw);
   if (!st || st.provider !== name) return authResult("state_invalid");
-  // 복귀 주소는 서명·암호문 안에 있지만 **리다이렉트 목적지**라 한 번 더 본다 —
-  // allowed 가 좁아진 직후 옛 state 가 돌아오는 경우가 여기서 걸린다.
-  // ⚠️ **이 검사가 맨 앞이다** — 아래 갈래들이 `back` 으로 리다이렉트하기 때문이다.
-  let backOrigin = null;
-  try { backOrigin = new URL(st.back).origin; } catch { /* 아래에서 400 */ }
-  if (!allowed(env, backOrigin)) return authResult("back_not_allowed");
-  const back = st.back;
+  // 돌아갈 주소는 표의 손님 종류 · 지도 판으로 계산한다. 우리 주소를 모르는 배포면 계산할 것이 없다.
+  const guest = st.guest;
+  const places = appOrigin(env) ? returnMap(env, url.origin, name, st.map) : null;
+  const back = places && places[guest];
+  const out = (kind, v) => authResult(kind, { guest, back, ...v });
+
+  // **표를 본다.** 공격자가 자기 code/state 링크를 남에게 보내도 여기서 끝난다 —
+  // 그 사람 브라우저에는 우리가 심은 표가 없다. code 교환·세션 생성 **이전**이라
+  // 실패해도 남는 것이 없다(제공자 호출도 안 나간다).
+  // ⚠️ **표를 읽은 바로 뒤다**(2026-12-23 · 묶음 5 ⑤-1). 여기를 지나야 「이 왕복의 것」이고, 그 뒤의
+  //    실패만 거래 쿠키를 지운다([R-APP-8]). 앞에 다른 검사가 있으면 그 실패가 **방금 시작한 다른
+  //    왕복의 쿠키**를 지울 수 있다.
+  const mine = await bound(env, req, st);
+  if (!places) return mine ? out("back_not_allowed") : authResult("state_invalid");
+  if (!mine) return out("unbound");
+
+  // 네이버는 웹 화면으로 돌아온다 — 그 화면은 앱에 번호표를 넘길 수 없다(결정29-나). 제공자를 부르기 전에 끝낸다.
+  if (guest === "app" && P[name].viaApp) return out("app_provider");
 
   // ── 이 왕복을 시작한 화면이 **지금 배포와 같은 세대인가** (2026-08-27 · 위협 80) ──
   // ⚠️ **제공자 호출보다 한참 앞이다.** 뒤에 두면 옛 화면 하나가 `code` 를 태우고,
   //    그 code 는 되돌릴 수 없다. 시작과 콜백 사이에 새 배포가 나가면 여기서 걸린다 —
   //    그 화면은 이미 낡았으므로 처음부터 다시 하는 것이 맞다.
-  // ⛔ **인증이 아니다.** 값은 공개돼 있다. 아래 브라우저 결속(`bound`)이 그대로 남는다.
-  if (st.b !== BUILD_ID) return authResult("outdated", { back });
-
-  // **표를 본다.** 공격자가 자기 code/state 링크를 남에게 보내도 여기서 끝난다 —
-  // 그 사람 브라우저에는 우리가 심은 표가 없다. code 교환·세션 생성 **이전**이라
-  // 실패해도 남는 것이 없다(제공자 호출도 안 나간다).
-  if (!(await bound(env, req, st))) return authResult("unbound", { back });
-
+  // ⛔ **인증이 아니다.** 값은 공개돼 있다. 위의 브라우저 결속(`bound`)이 그대로 막는다.
+  if (st.b !== CONTRACT[guest]) return out("outdated");
 
   // ⚠️ **이 제공자로 교환을 끝낼 수 있나 — 외부 호출 앞에서 본다.** secret 이 없으면
   //    토큰 교환이 반드시 실패하는데, 그 실패는 `code` 를 태운 **뒤**에 온다.
   //    시작 경로를 막아도 **옛 링크가 콜백으로 직접 올 수 있으므로** 여기서도 본다.
-  if (!providerPossible(env, name)) return authResult("provider_unready", { back });
+  if (!providerPossible(env, name)) return out("provider_unready");
   // ⚠️ **세션을 만들 수 있는 배포인가 — 외부 호출 앞에서 본다.** 없으면 왕복 끝에
   //    쓸 수 없는 세션을 심게 되고, `code` 는 이미 소비돼 되돌릴 수 없다.
-  if (!loginPossible(env)) return authResult("login_unready", { back });
+  if (!loginPossible(env)) return out("login_unready");
 
   // 처음 오신 분에게 첫 쪽지를 낼 수 있나 — **제공자 호출 앞에서** 정한다(열쇠 모양까지 · 조각 ③).
   // 아니면 처음 오신 분은 지금처럼 「아직 가입하지 않으셨어요」로 끝난다. 로그인은 이것과 상관없다.
-  const canNote = !!st.g && gate4Open(env);
+  // 앱 손님의 쪽지 길은 앱 단계에서 연다(결정18-가).
+  const canNote = guest === "web" && !!st.g && gate4Open(env);
 
   const code = url.searchParams.get("code");
-  if (!code) return authResult("denied", { back });
+  if (!code) return out("denied");
 
   // ── 여기서부터는 되돌릴 수 없다 — 외부 호출 2회가 나가고 code 가 소비된다 ──
-  const who = await verifyProvider(env, url.origin, name, code, raw);
-  if (!who) return authResult("provider_failed", { back });
+  const who = await verifyProvider(env, places.redirect, name, code, raw);
+  if (who.fail) return out(who.fail === "rejected" ? "provider_failed" : "provider_retry");
 
   const existing = await findUser(env, name, who.subject);
 
@@ -2202,8 +2329,8 @@ async function finishAuth(env, req, url, name) {
     if (su && su.s !== null && su.s !== undefined) {
       let ticket;
       try { ticket = await makeResumeTicket(env, existing, name, who.subject); }
-      catch { return authResult("resume_unready", { back }); }
-      return authResult("suspended", { back, resumeTicket: ticket });
+      catch { return out("resume_unready"); }
+      return out("suspended", { resumeTicket: ticket });
     }
   }
 
@@ -2211,8 +2338,7 @@ async function finishAuth(env, req, url, name) {
   if (!existing) {
     // **로그인 경로는 계정을 만들지 않는다** — 계정은 가입 8 회원증 창구가 만든다(조각 ④).
     // 처음 오신 웹 손님에게는 제공자 열쇠를 잠가 단계 4 쪽지에 싣는다([R-SEAL-10] ① · 가입 4).
-    // ⛔ 앱 손님의 길은 앱 단계에서 연다(결정18-가) — 손님 종류 칸이 생기는 묶음 5 전까지 오는 손님은 웹뿐이다.
-    if (!canNote) return authResult("signup_required", { back });
+    if (!canNote) return out("signup_required");
     let nextSeal;
     try {
       nextSeal = await makeNote(env, name, {
@@ -2222,18 +2348,18 @@ async function finishAuth(env, req, url, name) {
     } catch {
       // 상한을 넘었거나 잠글 열쇠가 없다 — 열쇠를 빼거나 자른 쪽지를 내지 않는다([R-SEAL-10] ④).
       // 열쇠는 여기서 버려지고 본관에는 아무것도 안 남는다.
-      return authResult("signup_failed", { back });
+      return out("signup_failed");
     }
-    return authResult("signup_note", { back, nextSeal });
+    return out("signup_note", { nextSeal });
   }
 
   // 방금 만든 계정은 자격을 아직 안 읽었다 — 여기서 한 번 읽고, 그 세대를 발급 문장이
   // 다시 요구한다(창구가 `gen` 을 그대로 `newSession` 에 넘긴다).
   if (!elig || elig.gen === undefined) elig = await loginEligibility(env, uid);
-  return authResult("ready", {
-    back, uid,
+  return out("ready", {
+    uid,
     gen: elig ? Number(elig.gen) : null,
-    nonce: st.nonce || st.n || "",
+    nonce: guest === "app" ? st.vh : st.nonce,
     signedUp: false,
   });
 }
@@ -2576,28 +2702,32 @@ async function route(req, env, rc) {
       //    막으려는 것은 "세션을 무한히 찍어내는 것"인데 이 자리는 세션도, DB 행도 만들지
       //    않는다 — 302 하나와 서명 하나다. 세면 D1 쓰기만 두 배가 되고 막는 것은 없다.
       //    상한은 실제로 세션이 생기는 `/cb`·`/exchange` 가 든다.
-      // state 는 CSRF 방어다. 돌아갈 주소를 **서명 안에** 넣는 이유도 같다 — 서명 없이 쿼리로
+      // state 는 CSRF 방어다. 손님 종류 · 지도 판을 **서명 안에** 넣는 이유도 같다 — 서명 없이 쿼리로
       // 실어 보내면 남이 우리 도메인을 거쳐 아무 데로나 리다이렉트시킬 수 있다.
-      const back = url.searchParams.get("return") || env.APP_ORIGIN;
-      // 아무 문자열이나 올 수 있는 자리다. new URL 이 던지면 그대로 500 이 나가므로 여기서 받는다.
-      // 파싱이 안 되는 것도 "허용되지 않은 주소"다 — allowed(null) 은 어차피 거짓이다.
-      let backOrigin = null;
-      try { backOrigin = new URL(back).origin; } catch { /* 주소가 아니면 아래에서 400 */ }
-      // ⚠️ **여기도 최상위 이동이다**(2026-09-01 · PWA-1). 이 한 줄만 `new Response` 로 남아
-      //    있었다 — `Content-Type` 도 charset 도 없어서 브라우저가 지역 기본 인코딩으로
-      //    디코딩했고, iOS Safari 에서 **한국어가 깨진 평문 한 줄**이 그려졌다. 사용자에게는
-      //    앱으로 돌아갈 길도 없다. 같은 검사의 다른 두 자리는 이미 갈라져 있다 —
-      //    가입 창구는 JSON, 콜백은 `fail()`. 이 자리의 답은 화면이다(위협 83).
-      if (!allowed(env, backOrigin)) return loginFailPage(env, "돌아갈 주소가 허용되지 않았어요.", 400);
+      // 손님 종류는 위 계약 검사를 지난 칸이 말한다(앱 칸이 있으면 앱). 그 뒤로는 서명된 표가 말한다.
+      const guest = url.searchParams.has(APP_FIELD) ? "app" : "web";
+      // 앱은 이번 로그인에서 새로 만든 검증자의 요약을 반드시 낸다 — 없으면 주운 번호표가 그대로 통한다.
+      const vh = guest === "app" ? url.searchParams.get(APP_VERIFIER_HASH_FIELD) || "" : "";
+      if (guest === "app" && !GUEST_HASH_RE.test(vh)) return loginFailPage(env, "형식이 올바르지 않아요.", 400);
+      // 돌아갈 주소는 서버의 지도가 정한다. 화면이 적어 낸 주소는 **우리 주소인지 대조만** 하고 쓰지 않는다 —
+      // 남의 주소에 뜬 화면이 시작한 로그인을 제공자까지 보내지 않는다(위협 83 · 답은 화면이다).
+      const asked = url.searchParams.get("return");
+      let from = appOrigin(env);
+      if (asked) try { from = new URL(asked).origin; } catch { from = null; }
+      if (!from || from !== appOrigin(env)) return loginFailPage(env, "돌아갈 주소가 허용되지 않았어요.", 400);
       // 어느 제공자로 시작한 state 인지 같이 서명한다 — 남의 제공자 자리에서 재사용하지 못하게.
       // n 은 브라우저가 만든 값이다. 그대로 돌려주기만 하고 서버는 뜻을 모른다 — 판정은 앱이 한다.
       // txn 은 **서버가 만들어 이 브라우저에만 심는 표**다. state 에는 해시만 실린다(위 「로그인 왕복 표」).
       const txn = mkToken();
       const g = url.searchParams.get("g") || "";
-      const state = await makeState(env, m[1], back, (url.searchParams.get("n") || "").slice(0, 64), await sha256(txn),
-                                    BUILD_ID, GUEST_HASH_RE.test(g) ? g : "");
+      const map = returnMapNow();
+      const state = await makeState(env, {
+        provider: m[1], nonce: (url.searchParams.get("n") || "").slice(0, 64), txn: await sha256(txn),
+        b: CONTRACT[guest], g: GUEST_HASH_RE.test(g) ? g : "", guest, map, vh,
+      });
       const q = new URLSearchParams({
-        response_type: "code", client_id: id, redirect_uri: redirectUri(env, url.origin, m[1]), state,
+        response_type: "code", client_id: id, state,
+        redirect_uri: returnMap(env, url.origin, m[1], map).redirect,
       });
       if (p.scope) q.set("scope", p.scope);
       const r = redir(p.auth + "?" + q);
@@ -2615,6 +2745,31 @@ async function route(req, env, rc) {
       const mx = path.match(/^\/(exchange|cb)\/(\w+)$/);
       if (mx && isProvider(mx[2]))
         return authWindowReply(env, req, url, path, mx[2], await finishAuth(env, req, url, mx[2]));
+    }
+
+    // ── 2c. 앱 다리 ──
+    // 복귀 문: 앱이 깔려 있으면 운영체제가 가져간다. 여기까지 왔다면 앱이 못 가져간 것이다 — 안내 한 장만 낸다.
+    // ⛔ 조각(`#rc=`)은 서버에 안 온다. 이 화면은 스크립트가 없어 그 값을 읽지도 쓰지도 못한다.
+    if (path === APP_RETURN_PATH) return noticePage(env, {
+      status: 200, h1: "앱으로 돌아가 주세요",
+      para: "이 화면은 앱이 가져가는 자리예요. 앱이 저절로 열리지 않았다면 앱을 직접 열고 로그인을 다시 해 주세요.",
+    });
+    // 번호표 창구. 답에 토큰을 싣지 않는다 — 세션 쿠키로 심는다(결정 ㉫).
+    if (path === APP_SESSION_PATH) {
+      const o = req.headers.get("Origin");
+      if (!o || !allowed(env, o)) return json(env, req, { error: "허용되지 않은 요청이에요" }, 403);
+      if (!loginPossible(env)) return json(env, req, { error: "로그인이 아직 준비되지 않았어요" }, 503);
+      const b = await readBody(req);
+      const { rc, verifier, provider } = b && typeof b === "object" ? b : {};
+      if (![rc, verifier, provider].every((v) => typeof v === "string" && v && v.length <= 256) || !isProvider(provider))
+        return json(env, req, { error: "형식이 올바르지 않아요" }, 400);
+      // 번호표는 발급한 판의 주소에 묶여 있다 — 새 판이 배포된 직후에도 옛 판의 번호표가 통하게 남은 판을 다 본다.
+      const backs = [...new Set(Object.keys(RETURN_MAPS).map((v) => returnMap(env, url.origin, provider, v).app))];
+      const session = await redeemTicket(env, { rc, verifier, name: provider, backs });
+      if (!session) return json(env, req, { error: "로그인이 완료되지 않았어요. 다시 로그인해 주세요" }, 401);
+      const res = json(env, req, { ok: true, via: provider });
+      res.headers.append("Set-Cookie", setCookie(session));
+      return res;
     }
 
     // ⚠️ `/master?code=…` 는 **지웠다**(2026-08-08). 로그인 없이 브라우저를 마스터로 만드는

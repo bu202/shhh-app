@@ -23,6 +23,7 @@ import worker, {
 import { BUILD_ID } from "../worker/build-id.js";
 import { makeD1, makeLedger, asRequest } from "./_d1.mjs";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { extractErrorSites, siteKey } from "./_error-sites.mjs";
 
 // PINNED_CLOCK — 시계를 세운다(test-verifier G15). 이 스위트는 한도를 재지 않지만, 아래 C10 의 기준값
@@ -139,8 +140,9 @@ const ledgerWrites = (env) =>
   const rows = routeTable();
   assert.ok(rows.length >= 20, t(`C4: 라우트 표를 못 읽었다 (${rows.length})`));
   const exempt = rows.filter((r) => r.compat === null).map((r) => r.src);
-  assert.equal(exempt.length, 3,
-    t(`C4: 계약 면제 라우트가 ${exempt.length}개다 — 셋(health·ready·policies)이어야 한다: ${exempt}`));
+  // 넷째(앱 복귀 문)는 저장소를 안 만지는 고정 안내 화면이다 — 앱이 못 가져간 주소를 사람이 볼 때만 뜬다(설계서 §4-2).
+  assert.deepEqual(exempt, ["/^\\/health$/", "/^\\/ready$/", "/^\\/policies$/", "/^\\/app\\/return$/"],
+    t(`C4: 계약 면제 라우트가 넷(health·ready·policies·app/return)이 아니다: ${exempt}`));
   for (const r of rows)
     assert.ok(r.compat === null || ["header", "query", "state"].includes(r.compat),
       t(`C4: 모르는 계약 방식이다: ${r.src} → ${r.compat}`));
@@ -167,6 +169,10 @@ const ledgerWrites = (env) =>
   assert.equal(res.status, 403, t("C5: 빌드가 맞으면 낯선 origin 의 쓰기가 통과한다"));
 }
 
+// 이 브라우저가 시작한 왕복이라는 표. 판이 낡았다는 답은 이 결속을 지난 뒤에만 나온다(PWA-4 묶음 5).
+const TXN_RAW = "txn-raw";
+const TXN_HASH = createHash("sha256").update(TXN_RAW).digest("base64url");
+
 // ══ C6. 콜백은 **state 안의 빌드**를 제공자 호출 앞에서 본다 ════════════════
 {
   const env = makeEnv();
@@ -177,9 +183,10 @@ const ledgerWrites = (env) =>
     // 옛 빌드로 시작한 state 는 만들 수 없다(시작 자체가 426). 그래서 **직접 만든** 옛 state 로
     // 콜백을 두드린다 — 실제로 일어나는 경우다: 시작한 뒤에 새 배포가 나가면 그렇게 된다.
     const { makeState } = await import("../worker/index.js");
-    const stale = await makeState(env, "kakao", ORIGIN, "", "x".repeat(64), "v1-old");
+    const stale = await makeState(env, { provider: "kakao", txn: TXN_HASH, b: "v1-old" });
     const res = await worker.fetch(new Request(
-      `https://api.test/api/cb/kakao?code=abc&state=${encodeURIComponent(stale)}`), env);
+      `https://api.test/api/cb/kakao?code=abc&state=${encodeURIComponent(stale)}`,
+      { headers: { Cookie: "shh_t=" + TXN_RAW } }), env);
     assert.notEqual(res.status, 500, t("C6: 옛 state 콜백이 500 이다"));
     const loc = res.headers.get("Location") || "";
     assert.ok(res.status === 302 ? /#login=(stale|outdated)/.test(loc) : res.status === 426,
@@ -245,14 +252,14 @@ const ledgerWrites = (env) =>
 
   // ── b. 콜백 세대 불일치도 같은 화면이다(옛 판은 조각을 못 읽는다)
   {
-    const st = await makeState(env, "kakao", ORIGIN, "n", "txn", "old-build");
+    const st = await makeState(env, { provider: "kakao", nonce: "n", txn: TXN_HASH, b: "old-build" });
     const realFetch = globalThis.fetch;
     let hits = 0;
     globalThis.fetch = async () => { hits++; return new Response("{}"); };
     try {
       const res = await worker.fetch(new Request(
         `https://api.test/api/cb/kakao?code=zzz&state=${encodeURIComponent(st)}`,
-        { headers: { Accept: "text/html" } }), env);
+        { headers: { Accept: "text/html", Cookie: "shh_t=" + TXN_RAW } }), env);
       assert.equal(res.status, 426,
         t(`C8-b: ★ 콜백 불일치가 옛 조각 redirect 로 끝났다 (${res.status} `
           + `${res.headers.get("Location") || ""})`));
@@ -400,6 +407,10 @@ const ledgerWrites = (env) =>
   for (const k of ['403|"허용되지 않은 요청이에요"|error', '503|"회원가입이 아직 준비되지 않았어요"|error',
     '503|"회원가입이 아직 준비되지 않았어요"|error', '409|"이미 처리된 가입 요청이에요. 다시 시작해 주세요"|error',
     '409|"이미 가입돼 있어요. 로그인해 주세요"|error', '409|"약관이 새로 바뀌었어요. 다시 가입해 주세요"|error']) add(k);
+  // 묶음 5(앱 다리 · 2026-12-23): 두 칸을 다 적은 요청의 거절과 번호표 창구가 낸 답 자리. 옛 답은 그대로다.
+  for (const k of ['400|"형식이 올바르지 않아요"|error', '400|"형식이 올바르지 않아요"|error',
+    '403|"허용되지 않은 요청이에요"|error', '503|"로그인이 아직 준비되지 않았어요"|error',
+    '401|"로그인이 완료되지 않았어요. 다시 로그인해 주세요"|error']) add(k);
   const got = count(now);
   const diff = [...new Set([...want.keys(), ...got.keys()])]
     .filter((k) => (want.get(k) || 0) !== (got.get(k) || 0)).map((k) => `${k} 기준 ${want.get(k) || 0} · 지금 ${got.get(k) || 0}`);

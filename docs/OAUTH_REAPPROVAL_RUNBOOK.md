@@ -104,7 +104,7 @@
 | `KAKAO_ID` · `KAKAO_SECRET` | 시크릿 | 카카오만 **secret 이 선택**이다(콘솔에서 끄면 없이도 교환된다) |
 | `NAVER_ID` · `NAVER_SECRET` | 시크릿 | 네이버 |
 | `GOOGLE_ID` · `GOOGLE_SECRET` | 시크릿 | 구글 |
-| `MASTER_UIDS` · `DEV_ORIGINS` | 시크릿(선택) | 마스터 계정 · 로컬 개발 origin |
+| `MASTER_UIDS` · `DEV_ORIGINS` | 시크릿(선택) | 마스터 계정 · 로컬 개발 origin(CORS 만 넓힌다 — 로그인 뒤 돌아갈 주소는 늘 `APP_ORIGIN`) |
 | `DEV_RATE_LIMIT` | **로컬 전용** | ⛔ 배포 가능한 설정 파일에 넣지 않는다. `ready` 를 참으로 만들지 못한다 |
 
 ⚠️ **`APP_URL` 은 폐지됐다**(2026-08-25 · 위협 67). 네이버 복귀 주소는 `APP_ORIGIN` 에서

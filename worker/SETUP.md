@@ -50,7 +50,8 @@ npx wrangler pages secret put KAKAO_ID --project-name shhh-app
 #  TURNSTILE_SECRET — 사람 확인 서버 검증 키(Cloudflare Turnstile 위젯의 secret).
 #                     없으면 **공개 회원가입만** 503 이다. 로그인·읽기·쓰기에는 안 쓴다(결정 3).
 #  MASTER_UIDS      — 무료 벽이 없는 계정. 쉼표 구분. 비우면 아무도 마스터가 아니다.
-#  DEV_ORIGINS      — **개발 Worker 에만.** localhost·LAN 주소를 허용한다. 운영에 넣지 않는다.
+#  DEV_ORIGINS      — **개발 Worker 에만.** localhost·LAN 화면의 요청(CORS)을 허용한다. 운영에 넣지 않는다.
+#                     로그인까지 보려면 개발 Worker 의 APP_ORIGIN 을 http://localhost:<포트> 로 둔다(돌아갈 주소는 늘 APP_ORIGIN).
 #  DEV_RATE_LIMIT   — **로컬 전용.** 없으면 계정 라우트가 DB 를 만지기 전에 503 이다(위협 50).
 #                     `.dev.vars` 나 테스트 env 에만 둔다. ⛔ wrangler.jsonc 에 넣지 않는다 —
 #                     넣으면 남용 방어 없이 계정 기능이 열린 채 배포된다. 이 값으로는

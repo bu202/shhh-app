@@ -266,8 +266,10 @@ function befriend(env, a, b, status = "accepted") {
   // 22. 앱 주소는 그대로 통과한다(302). 막으면 로그인이 통째로 죽는다.
   assert.equal((await login(ORIGIN + "/shhh-app/")).status, 302, "앱 주소로 못 돌아간다");
   assert.equal((await login(null)).status, 302, "return 없이 로그인이 안 된다");
-  // 23. 개발 Worker 에서는 여전히 열린다.
-  assert.equal((await login("http://192.168.1.9:8000", { ...env, DEV_ORIGINS: "1" })).status, 302, "DEV_ORIGINS=1 인데 LAN 이 막혔다");
+  // 23. **`DEV_ORIGINS` 는 복귀 주소를 넓히지 않는다**(2026-12-23 · 묶음 5 · 회의 16). 돌아갈 주소는 늘 `APP_ORIGIN`
+  //     하나다 — 개발 Worker 는 그 값을 자기 화면 주소로 둔다.
+  assert.equal((await login("http://192.168.1.9:8000", { ...env, DEV_ORIGINS: "1" })).status, 400, "DEV_ORIGINS 가 복귀 주소를 넓혔다");
+  assert.equal((await login("http://localhost:8000/", { ...env, APP_ORIGIN: "http://localhost:8000" })).status, 302, "개발 Worker 가 자기 화면으로 못 돌아간다");
   // 24. CORS 도 같은 판정을 쓴다. 낯선 Origin 에는 헤더를 안 붙인다.
   const pre = (o) => worker.fetch(new Request("https://api.test/book", { method: "OPTIONS", headers: { Origin: o } }), env);
   assert.equal((await pre("http://192.168.1.9:8000")).headers.get("Access-Control-Allow-Origin"), null, "낯선 Origin 에 CORS 가 열렸다");
@@ -353,12 +355,12 @@ function befriend(env, a, b, status = "accepted") {
   const s1 = new URL((await worker.fetch(new Request("https://api.test/login/kakao?n=nonce-1"), env)).headers.get("Location"))
     .searchParams.get("state");
   assert.ok(!s1.includes("nonce-1"), "n 이 서명 밖에 그대로 있다");
-  const [prov, back, exp, n1] = JSON.parse(Buffer.from(s1.slice(0, s1.lastIndexOf(".")), "base64url").toString());
+  const [prov, exp, n1] = JSON.parse(Buffer.from(s1.slice(0, s1.lastIndexOf(".")), "base64url").toString());
   assert.equal(n1, "nonce-1", "state 에 n 이 안 실렸다");
   assert.equal(prov, "kakao");
-  assert.ok(back && exp > Date.now());
+  assert.ok(exp > Date.now());
   // 35. n 을 고치면 서명이 깨져 콜백이 거부된다.
-  const tampered = s1.replace(/^[^.]+/, Buffer.from(JSON.stringify([prov, back, exp, "nonce-evil"])).toString("base64url"));
+  const tampered = s1.replace(/^[^.]+/, Buffer.from(JSON.stringify([prov, exp, "nonce-evil"])).toString("base64url"));
   assert.equal((await cb(tampered)).status, 400, "n 을 바꾼 state 가 통과했다");
 }
 
@@ -1205,19 +1207,20 @@ function befriend(env, a, b, status = "accepted") {
   assert.match(good.loc, /#login=ok/, "정상인데 실패로 돌아갔다");
   assert.equal(sessions(), 1, "정상인데 세션이 안 생겼다");
 
+  // ⚠️ 답을 믿을 수 없는 실패(너무 큼 · 깨짐 · 끊김)는 「잠시 뒤 다시」다 — 제공자의 정상 거절만 「실패」다([R-PROV-4]).
   // 102. ★ **너무 큰 응답은 안 받는다.** 이 본문은 문법상 멀쩡한 JSON 이라 파서가 안 막는다 —
   //      막는 것은 크기 상한뿐이다. 상한이 없으면 1MB 가 통째로 메모리에 올라가고
   //      로그인은 **성공한다**(그래서 증상이 안 보인 채 자원만 태운다).
   const huge = await login((url) => jsonRes(
     url.includes("token") ? `{"access_token":"${"x".repeat(1_000_000)}"}` : '{"id":"u-huge"}'));
   assert.equal(huge.status, 302);
-  assert.match(huge.loc, /#login=fail/, "1MB 짜리 제공자 응답을 그대로 받아 로그인이 됐다");
+  assert.match(huge.loc, /#login=retry/, "1MB 짜리 제공자 응답을 그대로 받아 로그인이 됐다");
   assert.equal(sessions(), 1, "큰 응답으로 세션이 만들어졌다");
 
   // 102b. **두 번째 호출(me)에도 같은 상한이 걸린다.** 토큰 교환만 막으면 공격면이 반만 닫힌다.
   const hugeMe = await login((url) => jsonRes(
     url.includes("token") ? { access_token: "t" } : `{"id":"u","pad":"${"y".repeat(1_000_000)}"}`));
-  assert.match(hugeMe.loc, /#login=fail/, "me 응답에는 상한이 없다");
+  assert.match(hugeMe.loc, /#login=retry/, "me 응답에는 상한이 없다");
   assert.equal(sessions(), 1, "큰 me 응답으로 세션이 만들어졌다");
 
   // 103. 잘린 JSON · HTML 오류 페이지 · 4xx/5xx — 전부 조용히 실패로 수렴한다.
@@ -1228,7 +1231,7 @@ function befriend(env, a, b, status = "accepted") {
     ["빈 본문", "", {}],
   ]) {
     const r = await login((url) => url.includes("token") ? new Response(body, init) : jsonRes({ id: "u" }));
-    assert.match(r.loc, /#login=fail/, `${why} 인데 로그인이 됐다`);
+    assert.match(r.loc, /#login=retry/, `${why} 인데 로그인이 됐다`);
   }
   const bad4xx = await login((url) => url.includes("token")
     ? new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400, headers: { "Content-Type": "application/json" } })
@@ -1245,7 +1248,7 @@ function befriend(env, a, b, status = "accepted") {
   // 105. 제공자가 늘어지거나 끊겨도 **던지지 않는다.** 여기서 예외가 새면 500 이 나가고,
   //      그 500 에는 제공자 쪽 문자열이 섞여 나갈 수 있다.
   const dead = await login(() => { throw new DOMException("timeout", "TimeoutError"); });
-  assert.match(dead.loc, /#login=fail/, "제공자가 끊겼는데 실패로 안 돌아갔다");
+  assert.match(dead.loc, /#login=retry/, "제공자가 끊겼는데 실패로 안 돌아갔다");
 
   // 106. ★ **토큰도 응답 본문도 로그에 안 남는다.** 고치는 데 필요한 건 어느 제공자가
   //      무슨 코드로 거절했나뿐이고, 나머지는 운영 로그를 개인정보 저장소로 만든다.
@@ -1918,6 +1921,8 @@ function befriend(env, a, b, status = "accepted") {
       ["GET", "/friends/x/book"], ["PUT", "/friends/x"], ["DELETE", "/friends/x"],
       // 권리 행사 셋(2026-08-26). 셋 다 주 D1 을 만지므로 같은 자물쇠를 지나야 한다.
       ["GET", "/me/export"], ["POST", "/me/suspend"], ["POST", "/me/resume"],
+      // 앱 다리(2026-12-23 · 묶음 5). 복귀 문은 저장소를 안 만지고, 번호표 창구는 주 D1 을 만진다.
+      ["GET", "/app/return"], ["POST", "/app/session"],
     ];
     // 대표 경로가 **표를 전부 덮었나.** 라우트를 더하고 여기 안 적으면 그것만 검사 밖에 남는다.
     const covered = new Set();

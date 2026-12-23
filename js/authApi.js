@@ -529,6 +529,9 @@ async function apiExchange(provider, code, state) {
       // 정지된 계정. **세션은 안 왔고 재개 티켓 쿠키만 심어졌다** — 화면이 재개를 물어야 한다.
       if (d && d.suspended) return { ok: false, kind: "suspended", suspended: true };
       if (d && d.signupRequired) return { ok: false, kind: "signup_required" };
+      // 앱에서 시작한 네이버 로그인(결정29-나). 이 화면은 앱에 결과를 넘길 수 없다 — 문장은 서버의 것을 쓴다.
+      if (d && d.code === "app_provider_unavailable") return { ok: false, kind: "app_provider", message: d.error };
+      if (d && d.code === "login_retry") return { ok: false, kind: "retry", message: d.error };
       return { ok: false, kind: "server" };
     }
     // 처음 오신 분 — 첫 가입 쪽지는 쿠키로 왔고 세션은 없다(조각 ③). **로그인 성공으로 읽지 않는다.**

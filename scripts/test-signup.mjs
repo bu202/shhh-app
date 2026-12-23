@@ -503,7 +503,7 @@ function failOn(db, needle) {
 // 두 창구(/exchange · /cb)가 쓰기 전에 지나는 `checkAuthResult` 를 합성 입력으로 잰다.
 // 실제 왕복(위 T 묶음 전부)도 그 검사를 지나므로, 결과에서 값이 빠지면 거기서도 실패한다.
 {
-  const ready = () => ({ kind: "ready", uid: 1, gen: 0, back: ORIGIN + "/", nonce: "n1",
+  const ready = () => ({ kind: "ready", guest: "web", uid: 1, gen: 0, back: ORIGIN + "/", nonce: "n1",
                          signedUp: false, resumeTicket: null, nextSeal: null });
   assert.doesNotThrow(() => checkAuthResult(ready()), t("PWA4-B1-a: 정상 결과가 거절됐다"));
   // 약속한 칸 = 설계 목록 − 차이 표(묶음이 배정된 값).
@@ -551,8 +551,11 @@ function failOn(db, needle) {
     t("PWA4-B1-f: 자격을 못 읽은 발급 직전 판정(세대 없음)이 거절됐다"));
   assert.throws(() => checkAuthResult({ ...ready(), kind: "denied", back: null }),
     t("PWA4-B1-f: 돌려보낼 판정에 주소가 없다"));
-  assert.doesNotThrow(() => checkAuthResult({ ...ready(), kind: "state_invalid", back: null }),
+  assert.doesNotThrow(() => checkAuthResult({ ...ready(), kind: "state_invalid", guest: "unknown", back: null }),
     t("PWA4-B1-f: 주소를 믿기 전 판정은 주소 없이 끝나야 한다"));
+  // 손님 종류: 표를 못 읽은 판정만 「알 수 없음」이고, 그 밖의 판정은 표에 적힌 웹 · 앱이다(시험 155a).
+  for (const [kind, guest] of [["ready", "unknown"], ["ready", null], ["denied", "ios"], ["state_invalid", "web"], ["state_invalid", "app"]])
+    assert.throws(() => checkAuthResult({ ...ready(), kind, guest, back: ORIGIN + "/" }), t(`PWA4-B1-j: ${kind} 판정의 손님 종류가 ${guest} 인데 통과했다`));
   // 차이 표: 칸은 설계 목록 안에 있고, 채울 묶음이 PWA-4 의 묶음 번호(2~7)다.
   for (const [k, b] of Object.entries(AUTH_RESULT_PENDING)) {
     assert.ok(AUTH_RESULT_FIELDS.includes(k), t(`PWA4-B1-g: 차이 표의 ${k} 가 설계 목록에 없다`));

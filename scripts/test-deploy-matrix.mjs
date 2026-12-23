@@ -16,6 +16,7 @@
 // ⛔ **`DEV_RATE_LIMIT` 을 쓰는 fixture 는 `dev` 행 하나뿐이고, 그 사실을 D0 이 전수로 잰다.**
 import "./_workers-shim.mjs";
 import assert from "node:assert";
+import { createHash } from "node:crypto";
 import worker, {
   BUILD_HEADER, guardMode, appOrigin, isNavPath, makeState,
 } from "../worker/index.js";
@@ -235,12 +236,14 @@ const get = (env, url, headers = {}) =>
 {
   for (const name of ["full", "dev"]) {
     const env = CONFIGS[name]();
-    const st = await makeState(env, "kakao", ORIGIN, "n", "txn", "old-build");
+    const st = await makeState(env, { provider: "kakao", nonce: "n", b: "old-build",
+      txn: createHash("sha256").update("txn-raw").digest("base64url") });
     const realFetch = globalThis.fetch;
     let hits = 0;
     globalThis.fetch = async () => { hits++; return new Response("{}"); };
     try {
-      const res = await get(env, `/cb/kakao?code=zzz&state=${encodeURIComponent(st)}`);
+      const res = await worker.fetch(new Request(`https://api.test/api/cb/kakao?code=zzz&state=${encodeURIComponent(st)}`,
+        { headers: { Cookie: "shh_t=txn-raw" } }), env);
       assert.equal(res.status, 426, t(`D5(${name}): 옛 빌드 콜백이 ${res.status} 다`));
       assert.match(res.headers.get("Content-Type") || "", /^text\/html/,
         t(`D5(${name}): ★ 옛 빌드 콜백이 HTML 안내를 안 준다`));
