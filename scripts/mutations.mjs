@@ -1342,8 +1342,8 @@ export const MUTATIONS = [
     id: "M125", file: "worker/index.js", suite: "test-compat",
     what: "콜백 세대 불일치를 다시 조각 redirect 로 돌린다",
     invariant: "옛 세대에는 `#login=outdated` 를 읽을 코드가 없다 — 사용자에게는 빈 화면이다",
-    find: "          return isNavPath(path)\n            ? updatePage(env, \"로그인을\")",
-    replace: "          return false\n            ? updatePage(env, \"로그인을\")",
+    find: "    return isNavPath(path)\n      ? updatePage(env, \"로그인을\")",
+    replace: "    return false\n      ? updatePage(env, \"로그인을\")",
   },
   {
     id: "M126", file: "worker/index.js", suite: "test-compat",
@@ -1549,8 +1549,8 @@ export const MUTATIONS = [
     id: "M152", file: "worker/index.js", suite: "test-deploy-matrix",
     what: "콜백 실패 안내를 다시 charset 없는 평문으로 돌려준다",
     invariant: "콜백은 최상위 이동이다 — 사람이 읽을 화면이 아니면 사용자가 할 수 있는 일이 없다",
-    find: "                             : (f.hash ? redir(r.back + \"#login=\" + f.hash) : loginFailPage(env, f.m, f.s));",
-    replace: "                             : (f.hash ? redir(r.back + \"#login=\" + f.hash) : new Response(f.m, { status: f.s }));",
+    find: "                       : (f.hash ? redir(r.back + \"#login=\" + f.hash) : loginFailPage(env, f.m, f.s));",
+    replace: "                       : (f.hash ? redir(r.back + \"#login=\" + f.hash) : new Response(f.m, { status: f.s }));",
   },
   {
     id: "M153", file: "scripts/test-deploy-matrix.mjs", suite: "test-deploy-matrix", kind: "정적",

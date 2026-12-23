@@ -2028,6 +2028,79 @@ export const AUTH_FAIL = Object.freeze({
   signup_failed:       { s: 500, m: "가입에 실패했어요", hash: "fail" },
 });
 export const AUTH_KINDS = Object.freeze([...Object.keys(AUTH_FAIL), "outdated", "suspended", "ready", "signup_note"]);
+
+// 두 창구(/cb · /exchange)가 판정 결과를 응답 · 쿠키로 바꾸는 한 자리(설계서 §4-3).
+// export 하는 이유: scripts/test-auth-window.mjs 가 판정 15가지 × 두 창구의 응답을 기준값 표로
+// 잰다(PWA4 묶음 5 ⑤-0). 판정은 finishAuth 가 만들고, 여기는 이름을 응답으로 옮기기만 한다.
+export async function authWindowReply(env, req, url, path, name, raw) {
+  const viaApp = path.startsWith("/exchange/");
+  const r = checkAuthResult(raw);
+
+  if (r.kind === "outdated")
+    // ⚠️ 리다이렉트 갈래는 **조각이 아니라 화면**이다(2026-08-27 · 위협 83).
+    //    `#login=outdated` 를 읽을 코드가 옛 세대에는 없다 — 사용자에게는 빈 화면이다.
+    // ⚠️ 기준은 **경로**다(2026-08-28). `viaApp` 은 제공자 설정이라 「이 요청이 최상위
+    //    이동으로 들어왔나」와 다른 질문이고, 둘을 섞으면 `/cb/naver` 같은 조합에서 갈린다.
+    return isNavPath(path)
+      ? updatePage(env, "로그인을")
+      : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요",
+                         updateRequired: true, build: BUILD_ID }, 426);
+
+  if (r.kind === "suspended") {
+    const res = viaApp
+      ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
+      : redir(r.back + "#login=suspended");
+    res.headers.append("Set-Cookie", setResumeCookie(r.resumeTicket));
+    res.headers.append("Set-Cookie", clearTxn());
+    return res;
+  }
+
+  if (r.kind === "signup_note") {
+    // 가입 4 — 첫 쪽지를 가입 쿠키로 건넨다([R-SEAL-10] ② · 돌아가는 주소에는 싣지 않는다).
+    const res = viaApp ? json(env, req, { ok: true, signup: true })
+                       : redir(r.back + "#login=signup");
+    res.headers.append("Set-Cookie", setSignupCookie(r.nextSeal));
+    res.headers.append("Set-Cookie", clearTxn());
+    return res;
+  }
+
+  if (r.kind !== "ready") {
+    // ⚠️ `error` 는 **제공자가 URL 에 실어 보낸 문자열**이다 — 길이도 내용도 우리 것이 아니다.
+    if (r.kind === "denied" && !viaApp)
+      console.log("[cb] no code", name, logSafe(url.searchParams.get("error")));
+    // 응답 모양이 갈린다. /exchange 는 앱이 fetch 하므로 JSON, /cb 는 브라우저가 직접
+    // 도착하므로 사람이 읽는 글이거나 리다이렉트다.
+    const f = AUTH_FAIL[r.kind];
+    const res = viaApp ? json(env, req, { error: f.m, ...f.extra }, f.s)
+                       : (f.hash ? redir(r.back + "#login=" + f.hash) : loginFailPage(env, f.m, f.s));
+    if (!(viaApp && f.keepTxn)) res.headers.append("Set-Cookie", clearTxn());
+    return res;
+  }
+
+  // 세션은 **판정이 끝난 뒤에만** 만든다.
+  let token;
+  try {
+    token = await newSession(env, r.uid, r.gen);
+  } catch (e) {
+    // ⛔ **자격이 사라졌다**(정지·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
+    //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
+    if (!(e instanceof SessionRace)) throw e;
+    if (viaApp)
+      return json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409);
+    const res = redir(r.back + "#login=fail");
+    res.headers.append("Set-Cookie", clearTxn());
+    return res;
+  }
+  // 토큰을 **주소에도 본문에도 싣지 않는다.** 쿠키로 심는다 — 앱이 손에 쥐지 않으면
+  // 「남에게 보낼 수 있는 로그인 링크」라는 것 자체가 만들어지지 않는다.
+  const okRes = viaApp
+    ? json(env, req, { ok: true, n: r.nonce, signedUp: r.signedUp })
+    : redir(r.back + "#login=ok&via=" + name + "&n=" + encodeURIComponent(r.nonce)
+            + (r.signedUp ? "&new=1" : ""));
+  okRes.headers.append("Set-Cookie", setCookie(token));
+  okRes.headers.append("Set-Cookie", clearTxn());   // 표는 한 번 쓰고 버린다
+  return okRes;
+}
 // 돌아갈 주소를 아직 믿을 수 없는 판정(허용 목록 대조 전) — 이 둘만 `back` 이 비어도 된다.
 const AUTH_NO_BACK = new Set(["state_invalid", "back_not_allowed"]);
 
@@ -2540,75 +2613,8 @@ async function route(req, env, rc) {
     // 판정 이름을 응답 · 쿠키로 바꾸고 세션을 발급하는 일만 한다(설계서 §4-3).
     {
       const mx = path.match(/^\/(exchange|cb)\/(\w+)$/);
-      if (mx && isProvider(mx[2])) {
-        const viaApp = mx[1] === "exchange", name = mx[2];
-        const r = checkAuthResult(await finishAuth(env, req, url, name));
-
-        if (r.kind === "outdated")
-          // ⚠️ 리다이렉트 갈래는 **조각이 아니라 화면**이다(2026-08-27 · 위협 83).
-          //    `#login=outdated` 를 읽을 코드가 옛 세대에는 없다 — 사용자에게는 빈 화면이다.
-          // ⚠️ 기준은 **경로**다(2026-08-28). `viaApp` 은 제공자 설정이라 「이 요청이 최상위
-          //    이동으로 들어왔나」와 다른 질문이고, 둘을 섞으면 `/cb/naver` 같은 조합에서 갈린다.
-          return isNavPath(path)
-            ? updatePage(env, "로그인을")
-            : json(env, req, { error: "앱이 오래된 판이에요. 새로고침한 뒤 다시 시도해 주세요",
-                               updateRequired: true, build: BUILD_ID }, 426);
-
-        if (r.kind === "suspended") {
-          const res = viaApp
-            ? json(env, req, { error: "처리정지 중인 계정이에요", code: "suspended_resume", suspended: true }, 403)
-            : redir(r.back + "#login=suspended");
-          res.headers.append("Set-Cookie", setResumeCookie(r.resumeTicket));
-          res.headers.append("Set-Cookie", clearTxn());
-          return res;
-        }
-
-        if (r.kind === "signup_note") {
-          // 가입 4 — 첫 쪽지를 가입 쿠키로 건넨다([R-SEAL-10] ② · 돌아가는 주소에는 싣지 않는다).
-          const res = viaApp ? json(env, req, { ok: true, signup: true })
-                             : redir(r.back + "#login=signup");
-          res.headers.append("Set-Cookie", setSignupCookie(r.nextSeal));
-          res.headers.append("Set-Cookie", clearTxn());
-          return res;
-        }
-
-        if (r.kind !== "ready") {
-          // ⚠️ `error` 는 **제공자가 URL 에 실어 보낸 문자열**이다 — 길이도 내용도 우리 것이 아니다.
-          if (r.kind === "denied" && !viaApp)
-            console.log("[cb] no code", name, logSafe(url.searchParams.get("error")));
-          // 응답 모양이 갈린다. /exchange 는 앱이 fetch 하므로 JSON, /cb 는 브라우저가 직접
-          // 도착하므로 사람이 읽는 글이거나 리다이렉트다.
-          const f = AUTH_FAIL[r.kind];
-          const res = viaApp ? json(env, req, { error: f.m, ...f.extra }, f.s)
-                             : (f.hash ? redir(r.back + "#login=" + f.hash) : loginFailPage(env, f.m, f.s));
-          if (!(viaApp && f.keepTxn)) res.headers.append("Set-Cookie", clearTxn());
-          return res;
-        }
-
-        // 세션은 **판정이 끝난 뒤에만** 만든다.
-        let token;
-        try {
-          token = await newSession(env, r.uid, r.gen);
-        } catch (e) {
-          // ⛔ **자격이 사라졌다**(정지·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
-          //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
-          if (!(e instanceof SessionRace)) throw e;
-          if (viaApp)
-            return json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409);
-          const res = redir(r.back + "#login=fail");
-          res.headers.append("Set-Cookie", clearTxn());
-          return res;
-        }
-        // 토큰을 **주소에도 본문에도 싣지 않는다.** 쿠키로 심는다 — 앱이 손에 쥐지 않으면
-        // 「남에게 보낼 수 있는 로그인 링크」라는 것 자체가 만들어지지 않는다.
-        const okRes = viaApp
-          ? json(env, req, { ok: true, n: r.nonce, signedUp: r.signedUp })
-          : redir(r.back + "#login=ok&via=" + name + "&n=" + encodeURIComponent(r.nonce)
-                  + (r.signedUp ? "&new=1" : ""));
-        okRes.headers.append("Set-Cookie", setCookie(token));
-        okRes.headers.append("Set-Cookie", clearTxn());   // 표는 한 번 쓰고 버린다
-        return okRes;
-      }
+      if (mx && isProvider(mx[2]))
+        return authWindowReply(env, req, url, path, mx[2], await finishAuth(env, req, url, mx[2]));
     }
 
     // ⚠️ `/master?code=…` 는 **지웠다**(2026-08-08). 로그인 없이 브라우저를 마스터로 만드는
