@@ -31,7 +31,7 @@ import { pathToFileURL } from "node:url";
 //    같은 규칙을 써야 하는데, 두 곳에 적으면 갈라진다 — 갈라진 날 한쪽은 표에 없는 전이를
 //    받아들이고 다른 쪽은 있지도 않은 키를 묻는다.
 import { BACKUP_NEXT, backupCanTransition, backupFroms, BACKUP_OBJECT_KEY, BARRIER_FREE_SQL } from "../worker/ledger.js";
-import { acquireBarrier, releaseBarrier, barrierIsMine } from "../worker/ops.js";
+import { acquireBarrier, releaseBarrier, barrierIsMine, takeoverBarrier, BACKUP_TAKEOVER_MS } from "../worker/ops.js";
 
 // ── 두 DB 와 「그 안에 반드시 있어야 하는 표」 ────────────────────────────
 // export 가 **성공했는데 비어 있는** 경우를 잡는 것이 이 목록의 일이다. wrangler 는 빈 덤프도
@@ -515,14 +515,6 @@ export async function runBackup({
   // ── 정지 확인. **inventory 행을 만들기도 전이다** ──
   // 여기서 막히면 남는 것이 하나도 없어야 한다 — 행을 먼저 만들면 「멈추지 않아서 안 한」
   // 백업이 표식 정리를 막는 행으로 쌓인다.
-  // 사본 자물쇠의 경보 시각 길이 — 담당자가 **반드시** 넣는다(계획서 §10 결정4-가 · 짐작한 값을 박지 않는다).
-  // 드라이런은 자물쇠를 잡지 않으므로 묻지 않는다.
-  const ttlMs = Number(env.BACKUP_BARRIER_TTL_MS);
-  if (!dryRun && !(Number.isSafeInteger(ttlMs) && ttlMs > 0)) {
-    log("백업 설정이 없다: BACKUP_BARRIER_TTL_MS");
-    return { ok: false, step: "config", code: "config", missing: ["BACKUP_BARRIER_TTL_MS"] };
-  }
-
   const id = randomBytes(16).toString("hex");
   const objectKey = objectKeyFor(id);
   const inv = inventory || makeInventory(cfg, run);
@@ -532,7 +524,7 @@ export async function runBackup({
   // **자물쇠를 잡는다**(설계서 §12-2 ㄹ 1 · 2). 잡기와 같은 묶음에 사본 행을 미리 적는다 — 정해진
   // 객체 이름 · 그 자물쇠 세대(§9-2 ㄹ 선등록). 그래서 어느 순간에도 「이 세대가 만든 사본」이 장부에 있다.
   if (bar) {
-    const got = await bar.acquire({ owner: id, ttlMs, now,
+    const got = await bar.acquire({ owner: id, ttlMs: BACKUP_TAKEOVER_MS, now,
                                     pre: { snapshotAt: now, fingerprint: k.fingerprint, objectKey } });
     if (!got.ok) {
       log(`자물쇠를 못 잡았다: ${got.code}`);
@@ -681,6 +673,8 @@ export async function runBackup({
       const r = await bar.release(mine, null, Date.now());
       released = r.ok;
       if (!r.ok) log(`자물쇠를 못 풀었다: ${r.code}`);
+      // 그 사이 넘겨받겼으면 이 사본은 이미 버림이다 — 성공이라 말하지 않는다.
+      if (r.code === "takeover_lost") return lost("release");
     }
     log(`ready: ${id}`);
     // ⛔ **여기서 migration 을 실행하지 않는다.** 승인은 사람이 따로 한다.
@@ -693,6 +687,26 @@ export async function runBackup({
     await rm(dir, { recursive: true, force: true }).catch(() => log("임시 파일을 못 지웠다"));
   }
   }
+}
+
+// ── 죽은 사본 도구의 자물쇠 넘겨받기(규칙 [R-BK-4] · 회의 43) ─────────────
+// 만료가 지난 **사본** 자물쇠를 넘겨받아(그 회차 사본은 버림) 곧바로 푼다. 두 걸음 다 정리 크론이 나중에
+// 그대로 부를 수 있는 함수다. 이어 가기 이름표는 없다 — 넘겨받은 뒤 끊기면 10분 뒤 같은 명령을 다시 친다.
+// 풀고 셔터를 올리다 끊기면 `step:"reopen"` 이고 `ops.mjs open` 이 연다.
+export async function runBackupTakeover({ env = process.env, now = Date.now(), run = realRunner, confirm = false,
+                                          log = () => {} } = {}) {
+  const no = (step, code, more = {}) => ({ ok: false, step, code, ...more });
+  if (confirm !== true) return no("operator", "config");
+  const { cfg, miss } = readConfig(env);
+  if (miss.length) return no("config", "config", { missing: miss });
+  const e = makeCliEnv({ cfg, run }), owner = randomBytes(16).toString("hex");
+  // `confirmedByOperator` 를 주지 않는다 — 공사 자물쇠는 `operator` 에서 막힌다. 종류를 먼저 읽고 따로 부르면
+  // 그 사이에 공사가 잡은 자물쇠를 빼앗을 수 있다.
+  const t = await takeoverBarrier(e, { owner, ttlMs: BACKUP_TAKEOVER_MS, now });
+  if (!t.ok) return t.step === "operator" ? no("kind", "not_backup") : t;
+  const r = await releaseBarrier(e, { owner, generation: t.generation, now });
+  if (!r.ok) { log(`자물쇠를 못 풀었다: ${r.code}`); return { ...r, discarded: t.discarded }; }
+  return { ok: true, step: "released", code: null, discarded: t.discarded };
 }
 
 // ── reconcile ────────────────────────────────────────────────────────────
@@ -937,7 +951,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const log = (m) => console.log("[backup]", m);
   if (cmd === "backup") {
     const r = await runBackup({ dryRun, log });
-    console.log(JSON.stringify({ ok: r.ok, backupId: r.backupId, step: r.step, code: r.code }));
+    console.log(JSON.stringify({ ok: r.ok, backupId: r.backupId, step: r.step, code: r.code, released: r.released }));
+    process.exit(r.ok ? 0 : 1);
+  } else if (cmd === "takeover") {
+    const r = await runBackupTakeover({ confirm: process.argv.includes("--confirm"), log });
+    console.log(JSON.stringify(r));
     process.exit(r.ok ? 0 : 1);
   } else if (cmd === "reconcile") {
     const r = await reconcile({ log });
@@ -952,9 +970,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     console.log(JSON.stringify(r));
     process.exit(r.ok ? 0 : 1);
   } else {
-    console.log("사용법: node scripts/backup.mjs backup [--dry-run] | reconcile"
+    console.log("사용법: node scripts/backup.mjs backup [--dry-run] | takeover --confirm | reconcile"
               + " | verify --id <backup_id> | gate --id <backup_id>");
     console.log("  backup  두 DB 를 내보내고 검증·암호화·업로드한다. migration 은 실행하지 않는다.");
+    console.log("  takeover 죽은 사본 도구가 남긴 잠금을 10분 뒤에 넘겨받아 푼다. 그 회차 사본은 버린다.");
     console.log("  reconcile inventory 와 R2 의 실제를 맞춘다. 부재를 확인한 행만 닫는다.");
     console.log("          모르는 행·만료 초과·해시 불일치가 있으면 0이 아닌 코드로 끝난다.");
     console.log("  verify  그 백업을 실제로 받아 풀고 임시 SQLite 에 실어 본다. 운영 DB 는 안 만진다.");

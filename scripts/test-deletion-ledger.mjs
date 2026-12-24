@@ -1091,15 +1091,23 @@ const call = (env, token, path, method = "GET") => worker.fetch(new Request("htt
       t("장벽-6: ★ 남의 자물쇠 중에 묵은 임차증 해제가 문을 물었다"));
   }
 
-  // ── 장벽-7. 넘겨받기 — 사본 자물쇠는 시간 값이 아직 없어 언제나 config · 공사 자물쇠는 사람만 · 만료 전 not_expired.
+  // ── 장벽-7. 넘겨받기 — 사본 자물쇠는 만료 뒤면 사람 확인 없이 · 공사 자물쇠는 사람만 · 만료 전 not_expired.
   {
     const env = makeEnv();
     await acquireBarrier(env, { kind: "backup", owner: "run-a", ttlMs: TTL, now: NOW });
-    const c = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
-    assert.deepEqual([c.ok, c.code], [false, "config"], t("장벽-7: 시간 값 없이 사본 자물쇠를 넘겨받았다 " + JSON.stringify(c)));
-    const early = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW, confirmedByOperator: true });
-    assert.equal(early.code, "config", t("장벽-7: config 와 not_expired 가 겹치면 config 를 먼저 답한다"));
-    assert.equal(gate(env).barrier_owner, "run-a", t("장벽-7: 막힌 넘겨받기가 주인을 바꿨다"));
+    const early = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW + TTL });
+    assert.deepEqual([early.code, gate(env).barrier_owner], ["not_expired", "run-a"],
+      t("장벽-7: ★ 만료 시각이 지나기 전에 사본 자물쇠를 넘겨받았다"));
+    for (const ttlMs of [null, undefined, 0]) {
+      const x = await takeoverBarrier(env, { owner: "run-b", ttlMs, now: NOW });
+      assert.deepEqual([x.code, gate(env).barrier_owner], ["config", "run-a"],
+        t("장벽-7: ★ 시간 값이 비었는데 config 가 아니다(만료 전과 겹쳐도 config 가 먼저다) " + JSON.stringify(x)));
+    }
+    // 공사 쪽 넘겨받기(사람 확인을 준다)가 종류를 읽은 뒤 사본 자물쇠로 바뀌었어도 사본을 버리지 않는다.
+    const cross = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW + TTL + 1, confirmedByOperator: true });
+    assert.deepEqual([cross.ok, gate(env).barrier_owner], [false, "run-a"], t("장벽-7: ★ 공사 쪽 넘겨받기가 사본 자물쇠를 가져갔다"));
+    const c = await takeoverBarrier(env, { owner: "run-b", ttlMs: TTL, now: NOW + TTL + 1 });
+    assert.deepEqual([c.ok, gate(env).barrier_owner], [true, "run-b"], t("장벽-7: 만료 뒤 사본 자물쇠를 못 넘겨받았다 " + JSON.stringify(c)));
 
     const env2 = makeEnv();
     const m = await acquireBarrier(env2, { kind: "migration", owner: "run-a", ttlMs: TTL, now: NOW });

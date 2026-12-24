@@ -263,8 +263,9 @@ export async function drainState(env, now = Date.now()) {
 export const BARRIER_FREE_SQL =
   "NOT EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_kind IS NOT NULL)";
 
-// 걸린 자물쇠가 만료를 넘겼나. **자동으로 넘겨받지 않고 경보만 울린다**(규칙 [R-BK-4] — 사본
-// 자물쇠의 넘겨받기 시간 값은 아직 안 쟀다). ⚠️ 못 읽으면 참이다(fail-closed).
+// 걸린 자물쇠가 만료를 넘겼나. 여기서는 **경보만 울린다** — 넘겨받아 푸는 것은 아직 사람이
+// 치는 명령이다(규칙 [R-BK-4] · 회의 43: 크론이 저절로 푸는 것은 문을 열기 전의 필수 조건).
+// ⚠️ 못 읽으면 참이다(fail-closed). 자물쇠 없이 셔터만 내려간 상태는 여기서 안 잡힌다.
 export async function barrierAlert(env, now = Date.now()) {
   try {
     const r = await env.LEDGER.prepare(

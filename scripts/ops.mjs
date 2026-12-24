@@ -16,7 +16,7 @@ import { makeCliEnv, realRunner, nodeOk, MIN_NODE, sameSite } from "./backup.mjs
 export async function opsStatus(e, now = Date.now()) {
   const m = await e.LEDGER.prepare(
     "SELECT mode, epoch, drained_at, pending_transition, barrier_kind FROM maintenance WHERE id = 1").first();
-  // 전환 표시만 있고 기록이 없으면 `setMode` 가 이어 끝내지 못한다 — 사람이 절차서 §19-5 로 푼다.
+  // 전환 표시만 있고 기록이 없으면 `setMode` 가 이어 끝내지 못한다 — 사람이 절차서 §19-6 으로 푼다.
   const orphan = !!(m && m.pending_transition) && !(await e.LEDGER.prepare(
     "SELECT 1 AS x FROM transitions WHERE transition_id = ?").bind(m.pending_transition).first());
   const f = await e.DB.prepare("SELECT epoch FROM write_fence WHERE id = 1").first();

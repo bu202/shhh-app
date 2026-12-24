@@ -31,9 +31,9 @@ import { reconcileBackups, RECON_LIMIT } from "../worker/cleanup/index.js";
 import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/ledger.js";
 import { makeLedger } from "./_d1.mjs";
 import { DatabaseSync } from "node:sqlite";
-import { makeCliEnv } from "./backup.mjs";
+import { makeCliEnv, runBackupTakeover } from "./backup.mjs";
 import { runOps } from "./ops.mjs";
-import { acquireBarrier, releaseBarrier } from "../worker/ops.js";
+import { acquireBarrier, releaseBarrier, BACKUP_TAKEOVER_MS } from "../worker/ops.js";
 import { acquireLease, LEASE_MODES_REQUEST } from "../worker/ledger.js";
 import { runRebuild, runTakeover, rebuildState, rebuildSql, REBUILD_NAME, REBUILD_BARRIER_TTL_MS, REMOTE_ROLLBACK_PROVEN, REBUILD_MAX_ROWS,
          MAIN_BEFORE, LEDGER_BEFORE, runStatus } from "./rebuild.mjs";
@@ -47,7 +47,7 @@ const t = (m) => { n++; return m; };
 const tmp = await mkdtemp(path.join(tmpdir(), "shhh-race-"));
 const keyFile = path.join(tmp, "key");
 await writeFile(keyFile, Buffer.alloc(32, 7).toString("base64"));
-const ENV = { BACKUP_BARRIER_TTL_MS: "3600000", BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
+const ENV = { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
               BACKUP_R2_BUCKET: "shhh-backups", BACKUP_KEY_FILE: keyFile };
 
 const dump = (which) => [
@@ -721,15 +721,126 @@ const statuses = (LEDGER) =>
     assert.equal(put.size, 0, t("통합-ㅈ: ★ 자물쇠를 잃고도 올렸다"));
   }
 
-  // ㅂ. 경보 시각 길이를 안 넣으면 시작하지 않는다(결정4-가) — 장부에 아무것도 안 쓴다.
-  for (const v of [undefined, "0", "-1", "abc", "1.5"]) {
-    const L = makeLedger(), put = new Map();
-    const run = mkRun(L, put);
-    const env = { ...ENV, BACKUP_BARRIER_TTL_MS: v };
-    const r = await runBackup({ env, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
-    assert.equal(r.code, "config", t(`통합-ㅂ: 길이 ${v} 로 시작했다`));
-    const m = maintOf(L);
-    assert.ok(m.k === null && m.mode === "open", t(`통합-ㅂ: ★ 길이 ${v} 인데 장부를 건드렸다`));
+  // ㅂ. 적는 만료는 언제나 코드의 값 하나다(회의 43 · 결정4-가 를 바꿨다) — 환경값으로 못 바꾼다.
+  for (const v of [undefined, "1", "3600000"]) {
+    const L = makeLedger(), put = new Map(), T0 = 5e12;
+    let exp = null;
+    const run = mkRun(L, put, { onExport: async () => { exp = L._db.prepare("SELECT barrier_expires_at e FROM maintenance").get().e; } });
+    const r = await runBackup({ env: { ...ENV, BACKUP_BARRIER_TTL_MS: v }, now: T0, run, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, run) });
+    assert.equal(r.ok, true, t(`통합-ㅂ: 시작하지 못했다 (${r.code})`));
+    assert.equal(Number(exp), T0 + BACKUP_TAKEOVER_MS, t(`통합-ㅂ: ★ 적은 만료가 정한 값이 아니다 (${v})`));
+  }
+  assert.equal(BACKUP_TAKEOVER_MS, 600_000, t("통합-ㅂ: 정한 값(10분)이 바뀌었다 — 다시 재고 승인받은 커밋에서만 바꾼다"));
+
+  // ── 사본 자물쇠를 사람이 넘겨받아 푼다(회의 43) ──
+  // 도구가 첫 내려받기에서 죽은 세상. `alive()` 를 부르면 죽은 줄 알았던 도구가 깨어나 끝까지 간다.
+  const T0 = 5e12, LATE = T0 + BACKUP_TAKEOVER_MS + 1;
+  const stuck = async (at = (a) => a[1] === "d1" && a[2] === "export") => {
+    const L = makeLedger(), put = new Map(), run = mkRun(L, put);
+    let wake, reached;
+    const gate = new Promise((ok) => { wake = ok; }), died = new Promise((ok) => { reached = ok; });
+    let once = false;
+    const tool = runBackup({ env: ENV, now: T0, inventory: makeInventory({ ledgerDb: "shhh-ledger" }, (...x) => slow(...x)),
+      run: (...x) => slow(...x) });
+    async function slow(c, a) {
+      if (!once && at(a)) { once = true; reached(); await gate; }
+      return run(c, a);
+    }
+    await died;
+    return { L, put, run, alive: () => { wake(); return tool; } };
+  };
+  const take = (w, o = {}) => runBackupTakeover({ env: ENV, now: LATE, run: w.run, confirm: true, ...o });
+  const row = (w) => w.L._db.prepare("SELECT backup_id, status FROM backups").get();
+
+  // ㅊ. 만료 뒤 넘겨받으면 버리고 · 풀고 · 연다. 늦게 깨어난 도구는 올리지 못하고 성공이라 하지 않는다.
+  {
+    const w = await stuck();
+    const early = await take(w, { now: T0 + BACKUP_TAKEOVER_MS });
+    assert.deepEqual([early.ok, early.code, maintOf(w.L).k], [false, "not_expired", "backup"],
+      t("통합-ㅊ: ★ 정확히 만료 시각에(아직 안 지났는데) 넘겨받았다 " + JSON.stringify(early)));
+    const no = await take(w, { confirm: false });
+    assert.deepEqual([no.ok, no.code, maintOf(w.L).g], [false, "config", 1], t("통합-ㅊ: ★ 확인 없이 넘겨받았다"));
+    const r = await take(w);
+    assert.deepEqual([r.ok, r.step, r.discarded], [true, "released", 1], t("통합-ㅊ: 답 " + JSON.stringify(r)));
+    const m = maintOf(w.L);
+    assert.deepEqual([m.mode, m.k, m.g], ["open", null, 2], t("통합-ㅊ: ★ 넘겨받았는데 안 열렸다 " + JSON.stringify(m)));
+    assert.equal(row(w).status, "discarded", t("통합-ㅊ: 죽은 회차의 사본을 안 버렸다"));
+    const late = await w.alive();
+    assert.deepEqual([late.ok, late.code, w.put.size], [false, "barrier_lost", 0], t("통합-ㅊ: ★ 넘겨받긴 도구가 계속 갔다 " + JSON.stringify(late)));
+    assert.deepEqual([maintOf(w.L).mode, row(w).status], ["open", "discarded"], t("통합-ㅊ: 늦은 도구가 장부를 바꿨다"));
+    assert.equal((await take(w)).code, "no_barrier", t("통합-ㅊ: 풀린 뒤 다시 친 답이 「잠금 없음」이 아니다"));
+  }
+  // ㅋ. 「준비됨」을 적은 뒤 풀기 앞에서 멈췄다가 넘겨받겼다 — 사본은 버려졌으므로 성공이 아니다.
+  {
+    const w = await stuck((a) => a[1] === "d1" && /barrier_kind = NULL/.test(String(a[a.indexOf("--command") + 1])));
+    assert.equal(row(w).status, "ready", t("통합-ㅋ: 준비가 안 됐다"));
+    // 배리어가 넘겨받기의 풀기까지 잡지 않게 진짜 통로로 보낸다.
+    assert.equal((await take(w)).ok, true, t("통합-ㅋ: 못 넘겨받았다"));
+    const late = await w.alive();
+    assert.deepEqual([late.ok, late.step, late.code, row(w).status], [false, "release", "barrier_lost", "discarded"],
+      t("통합-ㅋ: ★ 버려진 사본을 성공이라 했다 " + JSON.stringify(late)));
+  }
+  // ㅌ. 사본 자물쇠가 아니면 — 공사든 나중에 생길 모르는 종류든 — 만료됐어도 이 명령이 건드리지 않는다.
+  for (const kind of ["migration", "someday"]) {
+    const w = await stuck();
+    w.L._db.prepare("UPDATE maintenance SET barrier_kind = ?").run(kind);
+    const before = maintOf(w.L), r = await take(w);
+    assert.deepEqual([r.ok, r.code], [false, "not_backup"], t("통합-ㅌ: " + JSON.stringify(r)));
+    assert.deepEqual(maintOf(w.L), before, t(`통합-ㅌ: ★ ${kind} 자물쇠를 건드렸다`));
+    await w.alive();   // 임시 폴더를 치우게 끝까지 보낸다
+  }
+  // ㅍ. 풀고 셔터를 올리다 끊기면 성공이라 하지 않는다 · 설정이 없거나 섞이면 아무것도 안 보낸다.
+  {
+    const w = await stuck();
+    let freed = false;
+    const r = await take(w, { run: async (c, a) => {
+      if (freed) return { code: 1, out: "", err: "network" };
+      const out = await w.run(c, a);
+      if (/barrier_kind = NULL/.test(String(a[a.indexOf("--command") + 1]))) freed = true;
+      return out;
+    } });
+    assert.deepEqual([r.ok, r.step, maintOf(w.L).mode, maintOf(w.L).k], [false, "reopen", "maintenance", null],
+      t("통합-ㅍ: ★ 셔터가 내려간 채 성공이라 했다 " + JSON.stringify(r)));
+    for (const bad of [{ BACKUP_LEDGER_DB: "" }, { BACKUP_LEDGER_DB: "shhh-ledger-staging" }]) {
+      let sent = 0;
+      const c = await take(w, { env: { ...ENV, ...bad }, run: async () => { sent++; return { code: 1 }; } });
+      assert.deepEqual([c.code, sent], ["config", 0], t("통합-ㅍ: ★ 잘못된 설정으로 명령을 보냈다"));
+    }
+    await w.alive();
+  }
+  // ㅎ. 도구가 **어느 명령 앞뒤에서** 죽어도 — 자물쇠가 남았으면 이 명령이 풀고 손님이 다시 되고, 깨어난 도구는
+  //     성공이라 하지 않고 장부를 안 바꾼다. 자물쇠가 안 남았으면 이 명령은 아무것도 안 바꾼다(근거 M99).
+  {
+    let total = 0, held = 0;
+    { const L = makeLedger(), run = mkRun(L, new Map()), counted = async (c, a) => { total++; return run(c, a); };
+      assert.equal((await runBackup({ env: ENV, now: T0, run: counted })).ok, true, t("통합-ㅎ: 기준 회차가 실패했다")); }
+    const see = (w) => JSON.stringify([maintOf(w.L), w.L._db.prepare("SELECT backup_id, status FROM backups").all()]);
+    for (let at = 0; at < total; at++) for (const done of [false, true]) {
+      const L = makeLedger(), run = mkRun(L, new Map()), w = { L, run };
+      let i = 0, wake, reached;
+      const gate = new Promise((ok) => { wake = ok; }), died = new Promise((ok) => { reached = ok; });
+      const tool = runBackup({ env: ENV, now: T0, run: async (c, a) => {
+        if (i++ !== at) return run(c, a);
+        const out = done ? await run(c, a) : null;
+        reached(); await gate;
+        return out || run(c, a);
+      } });
+      await died;
+      const where = `${at}번째 명령 ${done ? "뒤" : "앞"}`, before = see(w), left = maintOf(L).k, r = await take(w);
+      if (!left) {
+        assert.deepEqual([r.code, see(w)], ["no_barrier", before], t(`통합-ㅎ: ★ ${where} — 잠금이 없는데 장부를 바꿨다`));
+      } else {
+        held++;
+        assert.deepEqual([r.ok, maintOf(L).mode, maintOf(L).k], [true, "open", null], t(`통합-ㅎ: ★ ${where} — 못 풀었다 ` + JSON.stringify(r)));
+        assert.ok(await acquireLease(makeCliEnv({ cfg: { mainDb: "shhh-db", ledgerDb: "shhh-ledger" }, run }), LEASE_MODES_REQUEST, LATE + 1),
+          t(`통합-ㅎ: ★ ${where} — 풀었는데 손님이 안 된다`));
+      }
+      const freed = see(w);
+      wake();
+      const late = await tool;
+      if (left) assert.deepEqual([late.ok, see(w)], [false, freed], t(`통합-ㅎ: ★ ${where} — 깨어난 도구가 성공이라 하거나 장부를 바꿨다 ` + JSON.stringify(late)));
+    }
+    assert.ok(held >= 40, t(`통합-ㅎ: 잠금이 남는 자리가 ${held}곳뿐이다 — 재현이 헛돈다`));
   }
 }
 

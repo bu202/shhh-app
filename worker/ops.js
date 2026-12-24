@@ -143,9 +143,11 @@ const gateRow = (env) => env.LEDGER.prepare(
 // ⚠️ 열쇠 교체 자물쇠는 아직 없다 — 점검으로 돌리지 않는 다른 종류라 나중에 만든다.
 // 답은 운영 도구의 실패 모양 `{ ok:false, step, code }` 이고 이름은 규칙 [R-BK-4] 의 것이다.
 export const BARRIER_KINDS = ["backup", "migration"];
-// 사본 자물쇠를 몇 분 뒤에 넘겨받나 — **아직 안 쟀다**(설계서 §13 뒤 단계 표). 값이 생기기
-// 전에는 넘겨받기가 언제나 `config` 이고 경보만 울린다. ⛔ 짐작한 값을 넣지 않는다.
-export const BACKUP_TAKEOVER_MS = null;
+// 사본 자물쇠의 제한 시간 — **한 벌이다**(회의 43 · 사용자 결정 2026-12-24). 사본 도구가 이 값으로 만료를
+// 적고, 만료가 지나면 넘겨받을 수 있다. 잰 67초(근거 M94)의 약 아홉 배로 **고른** 값이고 도구를 켠 때부터 센다.
+// ⚠️ 넘으면 살아 있는 도구도 자물쇠를 빼앗길 수 있다 — 밖에서는 느린 것과 죽은 것을 못 가른다. 그때 도구는
+//    `barrier_lost` 로 멈추고 그 회차 사본은 버려진다(다시 뜬다). 그런 답이 오면 다시 재고 값을 올린다.
+export const BACKUP_TAKEOVER_MS = 600_000;
 
 const barrierRow = (env) => env.LEDGER.prepare(
   "SELECT barrier_kind, barrier_owner, barrier_expires_at, barrier_generation FROM maintenance WHERE id = 1")
@@ -244,9 +246,9 @@ export async function takeoverBarrier(env, { owner, ttlMs, now = Date.now(), con
   try { row = await barrierRow(env); } catch { return fail("read", "ledger_error"); }
   if (!row || !row.barrier_kind) return fail("none", "no_barrier");
   // 넘겨받기 문장 앞의 검사 — 패배가 아니라 막은 검사의 답이다. 겹치면 `config` 를 먼저 답한다.
-  if (row.barrier_kind === "backup" && BACKUP_TAKEOVER_MS === null) return fail("takeover_value", "config");
-  // ⛔ 공사 자물쇠는 시간 값과 무관하게 **사람만** 넘겨받는다(규칙 [R-MIG-1]).
-  if (row.barrier_kind === "migration" && confirmedByOperator !== true) return fail("operator", "config");
+  // ⛔ 사람 확인이 있으면 **공사** 자물쇠만(규칙 [R-MIG-1]), 없으면 **사본** 자물쇠만 넘겨받는다. 모르는 종류는
+  //    둘 다 막는다. 부르는 쪽이 종류를 미리 읽었어도 그 사이에 바뀔 수 있어 여기서 가른다.
+  if (row.barrier_kind !== (confirmedByOperator === true ? "migration" : "backup")) return fail("operator", "config");
   if (!(Number(row.barrier_expires_at) < now)) return fail("expiry", "not_expired");
   const g = Number(row.barrier_generation);
   let out;

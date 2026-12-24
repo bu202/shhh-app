@@ -181,7 +181,7 @@ await writeFile(keyFile, KEY);
 // **다른 키.** 「키를 갈아 끼운 뒤 옛 백업을 복원 가능이라 부르는」 경우를 재려면 필요하다.
 const otherKeyFile = path.join(tmp, "key2");
 await writeFile(otherKeyFile, Buffer.alloc(32, 9).toString("base64"));
-const ENV = { BACKUP_BARRIER_TTL_MS: "3600000", BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
+const ENV = { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger",
               BACKUP_R2_BUCKET: "shhh-backups", BACKUP_KEY_FILE: keyFile };
 
 // ══ B1. 설정이 없으면 아무것도 하지 않는다 — **지금 이 저장소의 상태** ══
