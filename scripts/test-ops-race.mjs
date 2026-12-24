@@ -27,9 +27,9 @@ import {
   runBackup as runBackupRaw, reconcile, makeInventory, objectKeyFor, MIN_NODE, nodeOk, assertNode,
   REQUIRED_TABLES, REQUIRED_INDEXES,
 } from "./backup.mjs";
-import { reconcileBackups, RECON_LIMIT } from "../worker/cleanup/index.js";
+import { reconcileBackups, RECON_LIMIT, runCleanup } from "../worker/cleanup/index.js";
 import { BACKUP_NEXT, backupCanTransition, BACKUP_BLOCKS_SQL } from "../worker/ledger.js";
-import { makeLedger } from "./_d1.mjs";
+import { makeD1, makeLedger } from "./_d1.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { makeCliEnv, runBackupTakeover } from "./backup.mjs";
 import { runOps } from "./ops.mjs";
@@ -810,12 +810,18 @@ const statuses = (LEDGER) =>
   }
   // ㅎ. 도구가 **어느 명령 앞뒤에서** 죽어도 — 자물쇠가 남았으면 이 명령이 풀고 손님이 다시 되고, 깨어난 도구는
   //     성공이라 하지 않고 장부를 안 바꾼다. 자물쇠가 안 남았으면 이 명령은 아무것도 안 바꾼다(근거 M99).
+  //     같은 자리를 **정리 크론**이 푸는 것으로도 전부 돈다(회의 46) — 크론은 정리도 하므로 셔터 줄만 견준다.
   {
     let total = 0, held = 0;
     { const L = makeLedger(), run = mkRun(L, new Map()), counted = async (c, a) => { total++; return run(c, a); };
       assert.equal((await runBackup({ env: ENV, now: T0, run: counted })).ok, true, t("통합-ㅎ: 기준 회차가 실패했다")); }
     const see = (w) => JSON.stringify([maintOf(w.L), w.L._db.prepare("SELECT backup_id, status FROM backups").all()]);
-    for (let at = 0; at < total; at++) for (const done of [false, true]) {
+    const cron = async (w) => {
+      const env = { D1_PLAN: "free", DB: makeD1(), LEDGER: w.L, BACKUPS: { head: async () => null } };
+      env.DB._db.prepare("UPDATE write_fence SET epoch = ?").run(w.L._db.prepare("SELECT epoch FROM maintenance").get().epoch);
+      try { return { ok: !(await runCleanup(env, LATE)).skipped }; } catch (e) { return { ok: e.message === "backup reconcile incomplete", e: e.message }; }
+    };
+    for (const by of ["사람", "크론"]) for (let at = 0; at < total; at++) for (const done of [false, true]) {
       const L = makeLedger(), run = mkRun(L, new Map()), w = { L, run };
       let i = 0, wake, reached;
       const gate = new Promise((ok) => { wake = ok; }), died = new Promise((ok) => { reached = ok; });
@@ -826,8 +832,11 @@ const statuses = (LEDGER) =>
         return out || run(c, a);
       } });
       await died;
-      const where = `${at}번째 명령 ${done ? "뒤" : "앞"}`, before = see(w), left = maintOf(L).k, r = await take(w);
-      if (!left) {
+      const where = `${by} · ${at}번째 명령 ${done ? "뒤" : "앞"}`, before = see(w), was = maintOf(L), left = was.k;
+      const r = await (by === "크론" ? cron(w) : take(w));
+      if (!left && by === "크론") {
+        assert.deepEqual(maintOf(L), was, t(`통합-ㅎ: ★ ${where} — 잠금이 없는데 셔터를 건드렸다`));
+      } else if (!left) {
         assert.deepEqual([r.code, see(w)], ["no_barrier", before], t(`통합-ㅎ: ★ ${where} — 잠금이 없는데 장부를 바꿨다`));
       } else {
         held++;
@@ -840,7 +849,7 @@ const statuses = (LEDGER) =>
       const late = await tool;
       if (left) assert.deepEqual([late.ok, see(w)], [false, freed], t(`통합-ㅎ: ★ ${where} — 깨어난 도구가 성공이라 하거나 장부를 바꿨다 ` + JSON.stringify(late)));
     }
-    assert.ok(held >= 40, t(`통합-ㅎ: 잠금이 남는 자리가 ${held}곳뿐이다 — 재현이 헛돈다`));
+    assert.ok(held >= 80, t(`통합-ㅎ: 잠금이 남는 자리가 ${held}곳뿐이다 — 재현이 헛돈다`));
   }
 }
 

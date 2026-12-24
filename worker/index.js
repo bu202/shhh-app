@@ -2536,8 +2536,8 @@ async function route(req, env, rc) {
       // 운영 경보」. 못 읽으면 경보 쪽으로 기운다(fail-closed).
       let overdue = 1;
       try { overdue = env.LEDGER ? await overdueResolutions(env) : 0; } catch { overdue = 1; }
-      // 만료를 넘긴 자물쇠(장벽)도 사람이 봐야 할 것이다 — 자동으로 넘겨받지 않는다(계획서 §9 ·
-      // 규칙 [R-BK-4]). `barrierAlert` 는 못 읽으면 참이다.
+      // 만료를 넘긴 자물쇠(장벽) · 자물쇠 없이 오래 내려간 셔터도 사람이 봐야 할 것이다. 만료된 사본 자물쇠는 정리
+      // 크론이 풀지만(회의 46) 풀리기 전까지는 여기 뜬다(규칙 [R-BK-4]). `barrierAlert` 는 못 읽으면 참이다.
       const barrierStuck = env.LEDGER ? await barrierAlert(env) : false;
       // 끝내 안 되는 탈퇴 일감(연속 3회 실패 또는 3시간 · 설계서 §25-2). 못 읽으면 경보 쪽이다.
       let stuckJobs = 1;

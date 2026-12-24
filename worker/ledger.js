@@ -263,15 +263,24 @@ export async function drainState(env, now = Date.now()) {
 export const BARRIER_FREE_SQL =
   "NOT EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_kind IS NOT NULL)";
 
-// 걸린 자물쇠가 만료를 넘겼나. 여기서는 **경보만 울린다** — 넘겨받아 푸는 것은 아직 사람이
-// 치는 명령이다(규칙 [R-BK-4] · 회의 43: 크론이 저절로 푸는 것은 문을 열기 전의 필수 조건).
-// ⚠️ 못 읽으면 참이다(fail-closed). 자물쇠 없이 셔터만 내려간 상태는 여기서 안 잡힌다.
+// 사람이 봐야 할 셔터인가. **표시만 한다** — 만료된 사본 자물쇠는 정리 크론이 푼다(규칙 [R-BK-4] · 회의 46).
+//   자물쇠가 있으면: 만료를 넘겼나(공사 · 크론이 못 푼 사본).
+//   자물쇠가 없으면: 셔터가 오래 내려가 있나 · 전환이 중간에 멈춰 있나. 일부러 내린 것과 끊긴 것을 못 가르므로
+//   아무도 저절로 열지 않는다. 기록 없는 전환은 언제 시작했는지 몰라 곧바로 참이다 — 정상 전환도 문장 둘 사이를 잠깐 지난다.
+// ⚠️ 못 읽으면 참이다(fail-closed). ⚠️ 밀어 주는 알림이 아니다 — `/api/ready` 를 볼 때 보인다.
+// 10분은 고른 값이다: 절차서의 닫기 · 비움 확인 · 다시 열기가 1분 남짓이다. 사본 자물쇠의 제한 시간과는 다른 값이다.
+export const SHUTTER_ALERT_MS = 600_000;
 export async function barrierAlert(env, now = Date.now()) {
   try {
     const r = await env.LEDGER.prepare(
-      "SELECT barrier_kind, barrier_expires_at FROM maintenance WHERE id = 1").first();
+      `SELECT mode, closed_at, pending_transition, barrier_kind, barrier_expires_at,
+              (SELECT started_at FROM transitions WHERE transition_id = pending_transition) AS started_at
+         FROM maintenance WHERE id = 1`).first();
     // 행이 없으면 `r.barrier_kind` 가 던져 아래 catch 로 간다 — 그것도 「못 읽음」이다.
-    return r.barrier_kind !== null && r.barrier_kind !== undefined && Number(r.barrier_expires_at) < now;
+    if (r.barrier_kind !== null && r.barrier_kind !== undefined) return Number(r.barrier_expires_at) < now;
+    if (r.mode === "open" && !r.pending_transition) return false;
+    // 언제부터인지 비어 있으면 0 — 아주 오래된 것으로 읽는다.
+    return Number((r.mode === "open" ? r.started_at : r.closed_at) || 0) < now - SHUTTER_ALERT_MS;
   } catch { return true; }
 }
 

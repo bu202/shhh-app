@@ -23,7 +23,7 @@ import {
 import {
   setMode, markDrained, reconcile, removeStalePending, mergeDeletions, restoreTargets,
   scanUserMarks, restoreGate, beginRestore, RESTORE_CONDITIONS, RESTORE_STATE, reopenReport,
-  drainReport, restorePreflight, resolveStaleLeases, acquireBarrier, releaseBarrier, takeoverBarrier, barrierAlert,
+  drainReport, restorePreflight, resolveStaleLeases, acquireBarrier, releaseBarrier, takeoverBarrier, barrierAlert, SHUTTER_ALERT_MS,
 } from "../worker/ops.js";
 import { makeD1, makeLedger, asRequest } from "./_d1.mjs";
 
@@ -1257,6 +1257,32 @@ const call = (env, token, path, method = "GET") => worker.fetch(new Request("htt
     const broken = { LEDGER: { prepare: () => { throw new Error("down"); } } };
     assert.equal(await barrierAlert(broken, NOW), true, t("장벽-10: 장부를 못 읽었는데 경보가 아니다"));
   }
+
+  // ── 장벽-14. **자물쇠 없이** 셔터가 오래 내려가 있거나 전환이 중간에 멈춰 있으면 경보다(회의 46).
+  {
+    const OLD = NOW + SHUTTER_ALERT_MS + 1, EDGE = NOW + SHUTTER_ALERT_MS;
+    const set = (env, sql) => env.LEDGER._db.exec("UPDATE maintenance SET " + sql);
+    for (const mode of ["maintenance", "restore_closed"]) {
+      const env = makeEnv();
+      await setMode(env, mode, { now: NOW });
+      assert.equal(await barrierAlert(env, EDGE), false, t(`장벽-14: ${mode} — 방금 내렸는데 경보다`));
+      assert.equal(await barrierAlert(env, OLD), true, t(`장벽-14: ★ ${mode} — 셔터가 오래 내려가 있는데 경보가 없다`));
+      set(env, "closed_at = NULL");
+      assert.equal(await barrierAlert(env, NOW), true, t(`장벽-14: ${mode} — 언제 내렸는지 모르는데 괜찮다고 한다`));
+    }
+    const env = makeEnv();
+    assert.equal(await barrierAlert(env, OLD), false, t("장벽-14: 열려 있는데 경보다"));
+    set(env, "pending_transition = 'tr-1'");
+    assert.equal(await barrierAlert(env, NOW), true, t("장벽-14: ★ 기록 없이 멈춘 전환인데 경보가 없다"));
+    env.LEDGER._db.exec(`INSERT INTO transitions (transition_id, source_epoch, target_epoch, target_mode, state, started_at, updated_at)
+                         VALUES ('tr-1', 1, 2, 'maintenance', 'started', ${NOW}, ${NOW})`);
+    assert.equal(await barrierAlert(env, EDGE), false, t("장벽-14: 방금 시작한 전환인데 경보다"));
+    assert.equal(await barrierAlert(env, OLD), true, t("장벽-14: ★ 오래 멈춘 전환인데 경보가 없다"));
+    // 도는 공사 — 자물쇠가 있으면 만료가 정한다(셔터를 내린 지 오래됐어도 아직 만료 전이면 정상이다).
+    const busy = makeEnv();
+    await acquireBarrier(busy, { kind: "migration", owner: "run-a", ttlMs: 10 * SHUTTER_ALERT_MS, now: NOW });
+    assert.equal(await barrierAlert(busy, OLD), false, t("장벽-14: 만료 전인 공사 중인데 경보다"));
+  }
 }
 
 console.log(`test-deletion-ledger: ${n}개 통과 — 표식 HMAC · saga 실패 매트릭스 · lease/epoch fencing · `
@@ -1265,4 +1291,4 @@ console.log(`test-deletion-ledger: ${n}개 통과 — 표식 HMAC · saga 실패
   + `T78 pending 도 fencing · 확정은 일회성(보유기간이 안 밀린다) · `
   + `T82 drain 증거가 mode·epoch·신규 lease 와 결속 · `
   + `T87 lease context(ledger 발급 epoch · 문자열·위조 거부 · epoch 인자 0개) · `
-  + `장벽 1~13(잡기 · 풀기 · 넘겨받기 한 묶음 · 옆문 · 만료 경보)`);
+  + `장벽 1~14(잡기 · 풀기 · 넘겨받기 한 묶음 · 옆문 · 만료 경보)`);

@@ -8,9 +8,9 @@
 import { fenceEpoch, fenceInSync } from "./fence.js";
 export { fenceEpoch, fenceInSync };
 import { activeLeases, drainState, pendingTotalCount, DELETION_KEY_VERSION, CONFIRMED_RETENTION,
-         DELETION_MARKERS, deletionEvidenceUsable, BARRIER_FREE_SQL, barrierAlert,
+         DELETION_MARKERS, deletionEvidenceUsable, BARRIER_FREE_SQL, barrierAlert, SHUTTER_ALERT_MS,
          backupFroms } from "./ledger.js";
-export { barrierAlert };
+export { barrierAlert, SHUTTER_ALERT_MS };
 
 // 표식 함수는 **여기서 만든다.** 밖에서 받지 않는다 — 받는 순간 그 인자가 곧 우회로다(위협 44).
 // 지원하는 버전이 하나뿐이라 배열도 하나지만, 형태를 유지해 두면 회전할 때 여기만 는다.
@@ -239,7 +239,11 @@ export async function barrierIsMine(env, { owner, generation } = {}) {
 // 그 사이에 죽으면 옛 세대가 정상 백업인 채로 남으므로 갈라 보내지 않는다(설계서 §9-2 ㄹ).
 // 버리는 것은 **그 세대의 행만**이다(결정2-가) — 앞 회차에 정상으로 끝난 사본은 남는다.
 // 넘겨받은 실행은 그 뒤 보통 `releaseBarrier` 로 푼다.
-export async function takeoverBarrier(env, { owner, ttlMs, now = Date.now(), confirmedByOperator = false } = {}) {
+// `matchFence` — 본관의 번호를 읽어 별관의 번호가 **그 값일 때만** 넘겨받는다. 사람 없이 부르는 정리 크론이 켠다
+// (넘겨받을 것이 있을 때만 본관을 읽는다 — 크론은 임차증 앞에서 본관을 안 만진다). 별관이 과거로 돌아가
+// 「뜨던 중 · 만료」가 되살아났으면 번호가 달라 0행이다(회의 46). ⚠️ 본관만 되돌아가거나, 자물쇠를 비운 뒤
+// 열기까지의 틈에 되돌아가는 것은 못 막는다 — 되돌리기는 절차서 §10 이 금지한다.
+export async function takeoverBarrier(env, { owner, ttlMs, now = Date.now(), confirmedByOperator = false, matchFence = false } = {}) {
   if (typeof owner !== "string" || !owner || !Number.isFinite(ttlMs) || ttlMs <= 0)
     return fail("input", "config");
   let row;
@@ -253,13 +257,14 @@ export async function takeoverBarrier(env, { owner, ttlMs, now = Date.now(), con
   const g = Number(row.barrier_generation);
   let out;
   try {
+    const epoch = matchFence ? await fenceEpoch(env) : null;
     out = await env.LEDGER.batch([
       env.LEDGER.prepare(
         `UPDATE maintenance SET barrier_owner = ?, barrier_generation = barrier_generation + 1,
                 barrier_expires_at = ?
           WHERE id = 1 AND barrier_kind = ? AND barrier_owner = ? AND barrier_generation = ?
-            AND barrier_expires_at < ?`)
-        .bind(owner, now + ttlMs, row.barrier_kind, row.barrier_owner, g, now),
+            AND barrier_expires_at < ? AND epoch = COALESCE(?, epoch)`)
+        .bind(owner, now + ttlMs, row.barrier_kind, row.barrier_owner, g, now, epoch),
       // 새 주인이 **실제로 이겼을 때만** 버린다 — 진 넘겨받기가 남의 세대를 버리지 않는다.
       env.LEDGER.prepare(
         `UPDATE backups SET status = 'discarded', discarded_at = ?

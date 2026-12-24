@@ -690,8 +690,8 @@ export async function runBackup({
 }
 
 // ── 죽은 사본 도구의 자물쇠 넘겨받기(규칙 [R-BK-4] · 회의 43) ─────────────
-// 만료가 지난 **사본** 자물쇠를 넘겨받아(그 회차 사본은 버림) 곧바로 푼다. 두 걸음 다 정리 크론이 나중에
-// 그대로 부를 수 있는 함수다. 이어 가기 이름표는 없다 — 넘겨받은 뒤 끊기면 10분 뒤 같은 명령을 다시 친다.
+// 만료가 지난 **사본** 자물쇠를 넘겨받아(그 회차 사본은 버림) 곧바로 푼다. 두 걸음 다 정리 크론이
+// 부르는 것과 같은 함수다(회의 46). 이어 가기 이름표는 없다 — 넘겨받은 뒤 끊기면 10분 뒤 같은 명령을 다시 친다.
 // 풀고 셔터를 올리다 끊기면 `step:"reopen"` 이고 `ops.mjs open` 이 연다.
 export async function runBackupTakeover({ env = process.env, now = Date.now(), run = realRunner, confirm = false,
                                           log = () => {} } = {}) {

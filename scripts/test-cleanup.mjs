@@ -12,7 +12,7 @@ import assert from "node:assert";
 import { runCleanup } from "../worker/cleanup/index.js";
 import { DELETIONS_SWEEP_SQL, drainState, acquireLease, releaseLease,
          LEASE_MODES_REQUEST, LEASE_MODES_CLEANUP } from "../worker/ledger.js";
-import { setMode, drainReport, restoreGate, beginRestore } from "../worker/ops.js";
+import { setMode, drainReport, restoreGate, beginRestore, acquireBarrier, barrierAlert, takeoverBarrier, BACKUP_TAKEOVER_MS } from "../worker/ops.js";
 import { makeD1, makeLedger } from "./_d1.mjs";
 
 let n = 0;
@@ -739,6 +739,96 @@ function seed(env, now) {
     const out = await runCleanup(env, now);
     assert.ok(out.skipped, t("T101-i: 유지보수 중인데 정리가 돌았다"));
     assert.equal(env.BACKUPS.calls.length, 0, t("T101-i: ★ 유지보수 중에 R2 를 물었다"));
+  }
+}
+
+// ══ T110. 죽은 사본 도구의 자물쇠를 크론이 푼다(회의 46 · 규칙 [R-BK-4]) ═══════════════
+// 비유: 장부를 베끼다 쓰러진 직원의 셔터를 청소 담당이 올린다. **다른 까닭으로 내려간 셔터는 안 만진다.**
+{
+  const T0 = 5e12, LATE = T0 + BACKUP_TAKEOVER_MS + 1;
+  const m = (env) => ({ ...env.LEDGER._db.prepare(
+    "SELECT mode, epoch, barrier_kind k, barrier_generation g, pending_transition p FROM maintenance").get() });
+  const fence = (env) => env.DB._db.prepare("SELECT epoch e FROM write_fence").get().e;
+  const dead = async (kind = "backup") => {
+    const env = { ...env0(), BACKUPS: { head: async () => null } };
+    seed(env, LATE);
+    const got = await acquireBarrier(env, { kind, owner: "dead-tool", ttlMs: BACKUP_TAKEOVER_MS, now: T0 });
+    // `seed` 의 안 풀린 임차증 때문에 비움은 거짓이다 — 푸는 데에는 상관없어야 한다.
+    assert.equal(got.ok, true, t("T110: 준비 — 자물쇠를 못 잡았다 " + JSON.stringify(got)));
+    env.LEDGER._db.exec(`INSERT INTO backups (backup_id, snapshot_at, created_at, status, maintenance_epoch, barrier_generation)
+                         VALUES ('${"d".repeat(32)}', ${T0}, ${T0}, 'pending', 2, ${got.generation})`);
+    return env;
+  };
+  const st = (env) => env.LEDGER._db.prepare("SELECT status s FROM backups").get().s;
+
+  // ── a. 만료가 지난 사본 자물쇠 → 풀고 · 버리고 · 열고 · **같은 회차에** 정리까지 한다.
+  {
+    const env = await dead();
+    const early = await runCleanup(env, T0 + BACKUP_TAKEOVER_MS);
+    assert.deepEqual([early.skipped, m(env).k], ["maintenance", "backup"], t("T110-a: ★ 만료 전인데 풀었다"));
+    const out = await runCleanup(env, LATE);
+    assert.deepEqual([m(env).mode, m(env).k, m(env).g, m(env).p, st(env)], ["open", null, 2, null, "discarded"],
+      t("T110-a: ★ 죽은 사본의 자물쇠를 못 풀었다 " + JSON.stringify(m(env))));
+    assert.equal(fence(env), m(env).epoch, t("T110-a: 두 장부의 번호가 어긋났다"));
+    assert.equal(out.counts && out.counts.sessions, 2, t("T110-a: 푼 회차에 정리를 안 했다 " + JSON.stringify(out)));
+  }
+  // ── b. 공사 · 모르는 종류 · 자물쇠 없이 사람이 내린 셔터는 아무리 오래돼도 안 만진다.
+  for (const kind of ["migration", "someday", null]) {
+    const env = await dead("migration");
+    if (kind) env.LEDGER._db.prepare("UPDATE maintenance SET barrier_kind = ?").run(kind);
+    else env.LEDGER._db.exec("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL, barrier_expires_at = NULL");
+    const before = m(env), out = await runCleanup(env, LATE + 30 * 86400e3);
+    assert.deepEqual([out.skipped, m(env)], ["maintenance", before], t(`T110-b: ★ ${kind || "사람이 내린"} 셔터를 건드렸다`));
+  }
+  // ── c. 별관이 과거로 돌아가 「뜨던 중」이 되살아났다 — 번호가 본관과 다르면 손대지 않는다.
+  //      ⚠️ 견준 **뒤에** 돌아가도 같다: 견주기와 넘겨받기가 한 문장이라야 한다.
+  for (const when of ["견주기 앞", "견준 뒤"]) {
+    const env = await dead(), back = () => env.LEDGER._db.exec("UPDATE maintenance SET epoch = epoch - 1");
+    if (when === "견주기 앞") back();
+    else { const batch = env.LEDGER.batch.bind(env.LEDGER); env.LEDGER.batch = (x) => { back(); env.LEDGER.batch = batch; return batch(x); }; }
+    const f = fence(env), out = await runCleanup(env, LATE);
+    assert.deepEqual([out.skipped, m(env).k, m(env).g, st(env), fence(env)], ["maintenance", "backup", 1, "pending", f],
+      t(`T110-c: ★ ${when} 되돌아간 별관을 보고 셔터를 올렸다 ` + JSON.stringify(m(env))));
+    assert.equal(await barrierAlert(env, LATE), true, t("T110-c: 사람을 부르는 표시가 없다"));
+  }
+  //      본관의 번호를 못 읽으면 넘겨받지 않고 그 회차는 실패다. 할 일이 없는 회차는 본관을 아예 안 읽는다.
+  {
+    const env = await dead(), real = env.DB.prepare.bind(env.DB);
+    let reads = 0;
+    env.DB.prepare = () => { reads++; throw new Error("main down"); };
+    await runCleanup(env, T0 + 1);
+    assert.equal(reads, 0, t("T110-c: ★ 넘겨받을 것이 없는데 임차증 앞에서 본관을 읽었다"));
+    await assert.rejects(runCleanup(env, LATE), /dead backup lock/, t("T110-c: ★ 본관을 못 읽었는데 성공으로 끝났다"));
+    env.DB.prepare = real;
+    assert.deepEqual([m(env).k, m(env).g], ["backup", 1], t("T110-c: ★ 본관의 번호를 모르고 넘겨받았다"));
+  }
+  // ── e. 같은 자물쇠에 둘이 온다 — 이 회차가 만료를 본 **뒤에** 다른 회차가 다 풀었거나, 넘겨받기만 하고 있다.
+  //      하나만 이긴다: 세대는 한 번만 오르고, 진 쪽은 남이 잡은 셔터를 올리지 않으며 실패로도 안 센다.
+  for (const [who, other, want] of [
+    ["다 푼 크론", (env) => runCleanup(env, LATE), ["open", null, 2]],
+    ["넘겨받은 사람", (env) => takeoverBarrier(env, { owner: "person", ttlMs: BACKUP_TAKEOVER_MS, now: LATE }), ["maintenance", "backup", 2]],
+  ]) {
+    const env = await dead(), batch = env.LEDGER.batch.bind(env.LEDGER);
+    let met = 0;
+    env.LEDGER.batch = async (x) => { env.LEDGER.batch = batch; met++; await other(env); return batch(x); };
+    const out = await runCleanup(env, LATE);
+    assert.equal(met, 1, t(`T110-e: 준비 — ${who} 과 안 겹쳤다`));
+    assert.deepEqual([m(env).mode, m(env).k, m(env).g, st(env), out.skipped],
+      [...want, "discarded", want[0] === "open" ? undefined : "maintenance"],
+      t(`T110-e: ★ ${who} 에게 졌는데 손을 댔다 ` + JSON.stringify([m(env), out.skipped])));
+  }
+  // ── d. 어느 문장에서 끊기든 — 그 회차는 실패이고, 되다 만 것이 열린 채로 남지 않는다. 넘겨받은 뒤에 끊겼으면
+  //      다음 만료 뒤 회차가 마저 푼다. 자물쇠까지 비운 뒤에 끊겼으면 크론은 안 열고 표시가 켜진다.
+  for (const [cut, left] of [["SET barrier_owner = ?", "backup"], ["SET barrier_kind = NULL", "backup"], ["SET pending_transition = ?", null]]) {
+    const env = await dead(), real = env.LEDGER.prepare.bind(env.LEDGER);
+    env.LEDGER.prepare = (sql) => { if (sql.includes(cut)) throw new Error("ledger down"); return real(sql); };
+    await assert.rejects(runCleanup(env, LATE), /dead backup lock/, t(`T110-d: ★ 「${cut}」 에서 끊겼는데 성공으로 끝났다`));
+    env.LEDGER.prepare = real;
+    assert.deepEqual([m(env).mode, m(env).k], ["maintenance", left], t(`T110-d: 「${cut}」 뒤의 모양이 다르다 ` + JSON.stringify(m(env))));
+    const next = LATE + BACKUP_TAKEOVER_MS + 1, out = await runCleanup(env, next);
+    if (left) assert.deepEqual([m(env).mode, m(env).k, st(env)], ["open", null, "discarded"], t(`T110-d: ★ 「${cut}」 다음 회차가 마저 못 풀었다`));
+    else assert.deepEqual([out.skipped, m(env).mode, await barrierAlert(env, next)], ["maintenance", "maintenance", true],
+      t("T110-d: ★ 자물쇠 없이 내려간 셔터를 크론이 열었거나 표시가 없다"));
   }
 }
 

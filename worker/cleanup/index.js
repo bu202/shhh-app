@@ -8,7 +8,8 @@
 // 하지 않으면 **영원히 남는다.** 방침에 「N일 뒤 지웁니다」라고 쓰면서 지우는 사람이 없으면
 // 그 문장은 적는 순간 거짓이다.
 //
-// ⚠️ 여기에는 **계정 생성·세션 발급 코드가 없다.** 읽기와 조건부 삭제만 한다.
+// ⚠️ 여기에는 **계정 생성·세션 발급 코드가 없다.** 읽기와 조건부 삭제만 한다 — 예외는 하나, 죽은 사본
+//    도구가 남긴 자물쇠를 풀고 셔터를 올리는 것이다(`releaseDeadBackup` · 회의 46).
 //
 // ⚠️ **이 Worker 도 주 D1 을 만지는 「온라인 workload」다.** HTTP 요청과 같은 임차증을 든다 —
 //    2026-08-18 재현에서 이것이 빠져 있어 크론이 지우는 도중에 `drainState()` 가
@@ -17,6 +18,7 @@ import { withFence } from "../fence.js";
 import { DELETIONS_SWEEP_SQL, acquireLease, releaseLease, LEASE_MODES_CLEANUP,
          pendingAlertCount, sweepCutoff, BACKUP_OBJECT_KEY, backupFroms, CONFIRMED_RETENTION } from "../ledger.js";
 import { recoverJobs } from "../leave.js";
+import { takeoverBarrier, releaseBarrier, BACKUP_TAKEOVER_MS } from "../ops.js";
 
 // 무료 플랜의 scheduled Worker CPU 한도는 10ms 다. 한 번에 다 지우려다 시간 초과로
 // **매번 아무것도 못 지우는** 상태가 가장 나쁘다 — 대상별로 잘라 여러 번에 걸쳐 지운다.
@@ -218,7 +220,20 @@ export async function reconcileBackups(env, now) {
   return out;
 }
 
+// 만료가 지난 **사본** 자물쇠만 풀고 연다 — 사람이 치는 `backup.mjs takeover` 와 같은 두 걸음이다.
+// 사람 확인을 안 주므로 공사와 모르는 종류는 함수가 거절한다. 자물쇠 없이 내려간 셔터는 안 만진다.
+// 만료 전 · 자물쇠 없음 · 남이 먼저 이김은 할 일이 없는 것이다. 장부 오류는 이 회차의 실패다 — 풀다 만 자물쇠는
+// 새 만료 뒤의 회차가 다시 풀고, 비운 뒤에 끊긴 셔터는 `barrierAlert` 가 사람을 부른다.
+async function releaseDeadBackup(env, now) {
+  const owner = "cron-" + crypto.randomUUID();
+  const got = await takeoverBarrier(env, { owner, ttlMs: BACKUP_TAKEOVER_MS, now, matchFence: true });
+  const r = got.ok ? await releaseBarrier(env, { owner, generation: got.generation, now }) : got;
+  if (r.code === "ledger_error") throw new Error("dead backup lock not released: " + r.step);
+}
+
 export async function runCleanup(env, now = Date.now()) {
+  // ⚠️ 임차증보다 **앞이다** — 자물쇠가 걸린 동안에는 크론도 임차증을 못 받아 영영 여기까지 못 온다.
+  await releaseDeadBackup(env, now);
   // ⚠️ C14 — 게이트 확인과 임차증 획득이 **한 문장**이다(`LEASE_MODES_CLEANUP` = `open` 만).
   //    읽고 나서 지우면 그 사이의 전환이 창을 빠져나간다 — 그것이 2026-08-18 의 재현이다.
   //    행이 안 생기면 지금은 정리할 때가 아니다: 유지보수·복원 중에는 **주 D1 을 한 줄도
