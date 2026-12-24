@@ -35,7 +35,7 @@ npx wrangler pages secret put KAKAO_ID --project-name shhh-app
 #  RL_KEY           — 레이트리밋 버킷 HMAC. 없으면 **세지 않고** /api/ready 가 503.
 #  SIGNUP_STATE_KEY — 가입 state **암호화**(AES-256-GCM). base64 로 디코딩해 **정확히 32바이트**.
 #                     아니면 가입이 fail-closed 다(짧은 키를 조용히 늘려 쓰지 않는다).
-#  TOMBSTONE_KEY    — 가입 state 1회 소비 표식 HMAC. 없으면 가입 503.
+#  TOMBSTONE_KEY    — 가입 state 1회 소비 표식 · 로그인 코드 지문 HMAC. 없으면 가입 503 이고 로그인도 닫힌다.
 #  SIGNUP_NOTE_KEY  — 새 가입 길(가입 4~8)의 봉인 쪽지 전용 AES-GCM 키 · 정확히 32바이트.
 #  IDV_SUBJECT_KEY  — 가입 6 본인확인 구분값 요약 HMAC 열쇠. 겸용 금지. 창구가 잠겨 있어 아직 등록 안 함.
 #  BIRTHDATE_KEY    — 가입 6 생년월일 잠금 AES-GCM 열쇠 · 정확히 32바이트. 아직 등록 안 함.

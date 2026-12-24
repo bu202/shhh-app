@@ -98,7 +98,7 @@
 | 시크릿 | `STATE_KEY` | Pages | 로그인 503 |
 | 시크릿 | `RL_KEY` | Pages | 레이트리밋이 세지 않는다 → `/api/ready` 503 |
 | 시크릿 | **`SIGNUP_STATE_KEY`**(32바이트 base64url) | Pages | 가입 503 |
-| 시크릿 | **`TOMBSTONE_KEY`** | Pages | 가입 503 |
+| 시크릿 | **`TOMBSTONE_KEY`** | Pages | 가입 503 · 로그인도 닫힌다(제공자를 부르기 전에 로그인 코드의 지문을 이 열쇠로 적는다 — 결정31-가) |
 | 시크릿 | `SIGNUP_NOTE_KEY`(32바이트 base64url) | Pages | 새 가입 길(가입 4~8)의 봉인 쪽지 전용 암호화 키(32바이트 base64url · 결정13-다). 가입 6 본인확인 창구가 읽는다(PWA-4 조각 ②) · 그 창구는 본인확인 한도 숫자가 비어 있어 잠겨 있다 — 등록하지 않았다 · ⛔ **`TOMBSTONE_KEY` 는 교체 절차가 생기기 전까지 바꾸지 않는다**(새 가입 길의 가입 시도 번호도 그 키로 요약한다 · 계획서 §13 결정13-다 조건 2) |
 | 시크릿 | `IDV_SUBJECT_KEY` | Pages | 본인확인 구분값을 요약하는 HMAC 열쇠(설계서 §5-3 ㅁ · 가입 6). 겸용하지 않는다 — 등록하지 않았다(창구가 잠겨 있다) |
 | 시크릿 | `BIRTHDATE_KEY`(32바이트 base64url) | Pages | 생년월일을 잠그는 AES-GCM 열쇠(설계서 §5-3 ㅁ · 가입 6 · 정확히 32바이트) — 등록하지 않았다(창구가 잠겨 있다) |
@@ -1192,9 +1192,22 @@ npx wrangler d1 execute shhh-ledger --remote --command \
 2. `wrangler.jsonc` 의 `env.preview` 에 그 둘을 `DB` · `LEDGER` 로 적는다. **최상위에 `LEDGER` 를 적는 커밋보다 먼저이거나 같은 커밋이다** —
    `scripts/test-config.mjs` 가 순서를 강제한다(최상위에 `LEDGER` 가 있는데 미리보기 장부가 없거나 번호가 같으면 실패).
    ⚠️ 이런 설정은 위에서 물려받지 않는다 — `vars` 와 나머지 바인딩도 미리보기 쪽에 다시 적어야 한다.
-3. 미리보기 비밀값은 **운영과 다른 값**으로 새로 만든다(`wrangler pages secret put <이름> --project-name shhh-app --env preview`).
+   ✅ 설정은 2026-12-24 에 적었다 — 순서 연습을 마친 한 쌍(`shhh-db-order-staging` · `shhh-ledger-order-staging`)이다. 크론의 연습용 설정은 `worker/cleanup/wrangler.staging.jsonc` 이고 같은 한 쌍을 본다.
+3. 미리보기 비밀값은 **운영과 다른 값**으로 새로 만든다 — **사용자가 직접** `node scripts/staging-secrets.mjs` 를 한 번 친다. 무작위 값 일곱을 만들어
+   화면에 안 보이고 미리보기에만 등록한다(이미 있으면 덮어쓰지 않는다 · 도중에 끊겼으면 다시 친다). ⚠️ `wrangler pages secret` 은 `--env preview` 를 빼면 **운영에** 등록한다 — 손으로 칠 때 조심한다.
+   로그인 회사의 값은 넣지 않는다(이 주소에서는 계정 문이 안 열린다).
 4. ⚠️ `*.pages.dev` 주소에서는 계정 문이 안 열린다 — 엣지 방어를 걸 수 없는 주소라 코드가 닫는다(§13). 가입을 끝까지 걸어 보려면
    우리 도메인 아래 시험용 주소가 있어야 하고, 제공자 콘솔에 그 주소를 등록하는 일은 **사용자가 직접** 한다.
+   **연습용 가게의 기대값** — `ready` 는 언제나 `false` 다. 아래와 **한 칸이라도 다르면** 통과가 아니다(2026-12-24 에 같은 설정과 빈 장부로 이 컴퓨터에서 재 본 값이다 — ⚠️ 원격에서는 아직 안 쟀다):
+
+   | 칸 | 기대값 | 까닭 |
+   |---|---|---|
+   | `mode` · `db` · `ledgerBound` · `ledger` · `fenceSynced` · `deletionEvidence` | `"open"` · 나머지 `true` | 장부 둘이 붙었고 번호가 맞다 |
+   | `abuseReady` · `configReady` · `signupReady` · `providers` | `false` · `false` · `false` · `[]` | 엣지 방어와 로그인 회사를 일부러 안 붙였다 |
+   | `cleanupStale` · `cleanupAlert` | 크론이 한 번 돈 뒤 둘 다 `false` | 정리 크론이 실제로 돈다 |
+   | 계정 창구(`/api/book` 등) | 503 · `account_disabled` | 문이 닫혀 있다. ⚠️ 앱의 판 번호(`X-Shh-Build`)를 안 실으면 그보다 앞에서 426 이다 |
+
+   보는 명령: `curl -s -H @"$HOME/shhh-backup/staging-ready.header" https://staging.shhh-app.pages.dev/api/ready`
 5. 시험 장부에 **진짜 손님의 자료를 옮기지 않는다.** 크기를 재려면 지어낸 행을 넣는다.
    ⚠️ 무료 요금제의 하루 쓰기 한도(10만 줄)는 **계정 전체가 같이 쓴다** — 지어낸 행은 한 회차에 합쳐 5,000줄까지만 넣고, 넣기 전에
    `npx wrangler d1 info shhh-db` 로 그날 운영이 쓴 양을 본다. 한도는 **인덱스까지 센다**: 4,950줄이 14,850 으로 잡혔고, 표 다시 짜기까지
@@ -1273,6 +1286,7 @@ npx wrangler d1 execute shhh-db-staging --remote --command "SELECT COUNT(*) AS l
       ⛔ `PROVIDER_TOKEN_KEY` 를 등록하는 순간 기존 회원의 것부터 저장되므로 **이 줄이 등록보다 먼저다.**
 - [ ] 본인확인 — 어느 회사에 무엇을 맡기고, 우리가 무엇을 요약 · 잠금으로만 남기는지. 회사를 고른 뒤에 쓴다(`APP-5`).
 - [ ] 사람 확인 표의 지문 — 통과한 표를 두 번 못 쓰게 요약값 하나를 10분 만료로 적는다(누구 것인지 적지 않는다 · 만료 뒤 정기 정리가 지운다).
+- [ ] 로그인 코드의 지문 — 같은 로그인 코드를 두 번 못 쓰게 요약값 하나를 20분 만료로 적는다(누구 것인지 적지 않는다 · 만료 뒤 정기 정리가 지운다). ⛔ 새 칸이 없어 장부 공사 없이 **코드가 나가는 순간부터** 적힌다 — 방침이 같은 배포이거나 먼저다.
 - [ ] 이 탭에만 두는 손님 짝 열쇠 — 가입 화면이 그 값을 만들기 시작하는 회차에(결정23-나 · `APP-5`).
 
 ### 19-5. 본관의 밀린 공사(차례 7)

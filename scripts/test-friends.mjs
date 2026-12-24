@@ -1195,7 +1195,7 @@ function befriend(env, a, b, status = "accepted") {
     try {
       const s = await start();
       const res = await worker.fetch(new Request(
-        "https://api.test/cb/kakao?code=real-code&state=" + encodeURIComponent(s.state),
+        "https://api.test/cb/kakao?code=real-code" + ip + "&state=" + encodeURIComponent(s.state),
         { headers: { ...asBrowser(), Cookie: "shh_t=" + s.txn } }), env);
       return { status: res.status, loc: res.headers.get("Location") || "", logs };
     } finally { globalThis.fetch = realFetch; console.log = realLog; }

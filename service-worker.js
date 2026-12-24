@@ -134,6 +134,9 @@ self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   // API 는 아예 손대지 않는다(가로채지도 않는다) — 두 번째 자물쇠.
   if (u.origin === self.location.origin && u.pathname.startsWith(API_PATH)) return;
+  // 남의 출처도 손대지 않는다(수형 그림만 예외). 여기서 대신 받으면 화면의 `script-src` 가 아니라 워커의
+  // `connect-src` 가 걸려, 가입 화면의 사람 확인 스크립트가 조용히 막힌다(2026-12-24 에 실제로 그랬다).
+  if (u.origin !== self.location.origin && u.origin !== IMG_ORIGIN) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {

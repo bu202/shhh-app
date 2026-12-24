@@ -85,7 +85,7 @@ npx wrangler pages deploy --project-name shhh-app --branch main
 | `STATE_KEY` | 시크릿 | 로그인 전체가 503 (실패-닫힘) |
 | `RL_KEY` | 시크릿 | 레이트리밋이 **세지 않는다** → `/api/ready` 503 |
 | `SIGNUP_STATE_KEY` (32바이트 base64url) | 시크릿 | 회원가입 503 |
-| `TOMBSTONE_KEY` | 시크릿 | 회원가입 503 |
+| `TOMBSTONE_KEY` | 시크릿 | 회원가입 503 · 로그인도 닫힌다 |
 | `SIGNUP_NOTE_KEY` (32바이트 base64url) | 시크릿 | 새 가입 길(가입 4~8)의 봉인 쪽지 전용 암호화 키(32바이트 base64url · 결정13-다). 가입 6 본인확인 창구가 읽는다(PWA-4 조각 ②) · 그 창구는 본인확인 한도 숫자가 비어 있어 잠겨 있다 — 등록하지 않았다 |
 | `IDV_SUBJECT_KEY` | 시크릿 | 본인확인 구분값을 요약하는 HMAC 열쇠(설계서 §5-3 ㅁ · 가입 6). 겸용하지 않는다 — 등록하지 않았다(창구가 잠겨 있다) |
 | `BIRTHDATE_KEY` (32바이트 base64url) | 시크릿 | 생년월일을 잠그는 AES-GCM 열쇠(설계서 §5-3 ㅁ · 가입 6 · 정확히 32바이트) — 등록하지 않았다(창구가 잠겨 있다) |

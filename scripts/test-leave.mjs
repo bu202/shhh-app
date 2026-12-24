@@ -62,6 +62,7 @@ const quiet = async (fn) => { const l = console.log; console.log = (...a) => log
 const cron = (env, now = Date.now()) => quiet(() => runCleanup(env, now));
 const OWNER = 60_000;
 
+let codes = 0;   // 로그인마다 새 코드다 — 같은 코드는 한 번만 받는다([R-PROV-4] ②)
 // `on` 은 제공자 답이 오는 순간 부르는 훅, `app` 은 앱 손님의 검증자 원문이다.
 async function login(env, sub, { token = "at", app, on, cbEnv = env } = {}) {
   const real = globalThis.fetch;
@@ -72,7 +73,7 @@ async function login(env, sub, { token = "at", app, on, cbEnv = env } = {}) {
       ? `${APP_FIELD}=${API_VERSION}&${APP_VERIFIER_HASH_FIELD}=${await sha(app)}`
       : "return=" + encodeURIComponent(ORIGIN + "/") + "&n=abc"));
     const st = new URL(start.headers.get("Location")).searchParams.get("state");
-    return await quiet(() => call(cbEnv, "GET", `/cb/kakao?code=c&state=${encodeURIComponent(st)}`, { shh_t: cookieOf(start, "shh_t") }));
+    return await quiet(() => call(cbEnv, "GET", `/cb/kakao?code=c${++codes}&state=${encodeURIComponent(st)}`, { shh_t: cookieOf(start, "shh_t") }));
   } finally { globalThis.fetch = real; }
 }
 const sha = async (s) => Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(s))).toString("base64url");
@@ -488,6 +489,9 @@ LEAVE.ownerMs = null;
     if (how === "일감") addJob(env, a.uid);
     const before = dump(env), r = await login(env, a.sub, { token: RAW });
     assert.match(r.headers.get("Location"), /#login=leaving$/, t(`155: 나가는 중(${how})인데 다른 답이다`));
+    // 남는 것은 로그인 코드의 지문 한 줄뿐이다 — 누구의 것인지 적히지 않는다. 그것을 빼면 그대로다.
+    const marks = env.DB._db.prepare("DELETE FROM consumed_signup_states WHERE state_hash <> ? RETURNING kind, idv_claimed_at").all("s" + a.sub);
+    assert.deepEqual(marks.map((m) => ({ ...m })), [{ kind: "legacy", idv_claimed_at: null }], t(`155: 나가는 중(${how})의 표식이 코드 지문 하나가 아니다`));
     assert.equal(dump(env), before, t(`155: 나가는 중(${how})인데 장부가 바뀌었다`));
   }
 

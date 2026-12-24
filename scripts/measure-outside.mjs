@@ -1,4 +1,4 @@
-// 바깥 회사가 약속을 지키는지 재는 도구 — `node scripts/measure-outside.mjs kakao | naver | turnstile`
+// 바깥 회사가 약속을 지키는지 재는 도구 — `node scripts/measure-outside.mjs kakao | naver | naver-cut | turnstile`
 //
 // 비유: 표 한 장을 두 번 내 보는 손님이다. 검표소(로그인 회사 · 사람 확인 회사)가 둘째 표를 돌려보내는지,
 // 그 바람에 첫 손님의 열쇠까지 죽지는 않는지 본다. 차례 · 횟수 · 판정은 구현 계획 §17 이 원본이다.
@@ -21,9 +21,18 @@ const ALLOWED = new Set(["kauth.kakao.com", "kapi.kakao.com", "nid.naver.com", "
 const KEY_WAIT = 10_000, RETRIES = 2;
 const OUT = {
   kakao: { reused: "invalid_grant",   // 이미 쓴 코드의 오류 이름(공식 문서 · KOE320)
-    unlink: (k) => ["https://kapi.kakao.com/v1/user/unlink", { method: "POST", headers: { Authorization: "Bearer " + k } }] },
-  // 네이버는 이미 쓴 코드의 오류 이름과 연결 끊기의 모양을 아직 모른다(개발자 화면을 사용자가 본다 · 계획 §17-5 의 2).
-  naver: { reused: null, unlink: null },
+    unlink: (k) => ["https://kapi.kakao.com/v1/user/unlink", { method: "POST", headers: { Authorization: "Bearer " + k } }],
+    cutOk: (r, who) => String(r.j.id) === who },
+  // 네이버는 이미 쓴 코드의 오류 이름을 모르고, 연결 끊기는 공개 자료가 두 모양으로 갈린다(공식 안내를 Claude 의 도구가 못 연다).
+  // 사용자가 개발자 안내를 보고 번호로 고른다(계획 §17-5 의 2). 어느 쪽이든 증명은 답이 아니라 「그 열쇠가 죽었나」다.
+  naver: { reused: null, unlink: null, cutOk: (r) => !r.j.error },
+};
+const naverForm = (path, fields) => (k, env) => ["https://nid.naver.com/oauth2.0/" + path, { method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams({ client_id: env.NAVER_ID, client_secret: env.NAVER_SECRET, ...fields(k) }) }];
+const NAVER_CUT = {
+  1: naverForm("token", (k) => ({ grant_type: "delete", access_token: k, service_provider: "NAVER" })),
+  2: naverForm("revoke", (k) => ({ token: k })),
 };
 class Stop extends Error {}   // 곧바로 멈춘다
 class Lost extends Error {}   // 이 회차는 재지 못했다
@@ -95,11 +104,13 @@ export function kit({ print, open }) {
     return Promise.all(Array.from({ length: n }, () => open(url))).catch(() => { throw new Lost("연결하지 못했다"); });
   };
   // 같은 것을 n 번 한꺼번에. 하나라도 답을 잃으면 이 회차는 못 잰 것이다 — 단, 둘 다 끝날 때까지 기다린다.
-  const send = async (request, n = 1) => {
+  // `bare` — 본문 없는 200 도 답으로 친다(연결 끊기만).
+  const send = async (request, n = 1, bare = false) => {
     const ls = await lines(n, request);
     requests += n;
     const rs = await Promise.allSettled(ls.map((l) => l(request[1])));
     const got = rs.map((r) => r.value);
+    if (bare) for (const r of got) if (r && r.status === 200) r.j ??= {};
     if (got.some((r) => r && (r.status === 429 || r.j?.code === -10))) throw new Stop("회사가 너무 많다고 답했다");
     if (got.some((r) => !r || r.status >= 500 || !r.j || typeof r.j !== "object")) throw new Lost("답을 잃었다");
     return got;
@@ -109,8 +120,10 @@ export function kit({ print, open }) {
 const overlapped = (rs) => rs.every((r) => r.sent !== null) && Math.max(...rs.map((r) => r.sent)) < Math.min(...rs.map((r) => r.got));
 
 // ── 로그인 회사 ──
-export async function measureLogin({ name, hidden, print, open = openLine, sleep }) {
-  const { keep, word, say, send, count } = kit({ print, open }), rule = OUT[name], rows = [];
+// `cutOnly` — 네이버 끊기만 잰다(2026-12-24 · 결정32-가). 네이버는 ② 에서 멈춰 ③ 을 못 쟀는데, 같은 표의 문제는 우리
+// 서버가 맡기로 했으므로 표는 한 번씩만 낸다. 끊는 모양은 우리 서버가 쓰는 주소 묶음의 것(1번) 하나다.
+export async function measureLogin({ name, hidden, print, open = openLine, sleep, cutOnly = false }) {
+  const { keep, word, say, send, count } = kit({ print, open }), rule = { ...OUT[name] }, rows = [];
   let retries = 0, logins = 0, stop = null, who = null;
   const env = { APP_ORIGIN: APP }, KEY = name.toUpperCase();
   const back = RETURN_MAPS[Math.max(...Object.keys(RETURN_MAPS).map(Number))](env, APP, name).redirect;
@@ -177,11 +190,18 @@ export async function measureLogin({ name, hidden, print, open = openLine, sleep
     return ok[0];
   };
   const cut = async (row, key) => {
-    const [r] = await send(rule.unlink(key.j.access_token));
-    if (r.status !== 200 || String(r.j.id) !== who) throw new Stop("연결 끊기가 뜻밖의 답을 했다: " + r.status);
+    const [r] = await send(rule.unlink(key.j.access_token, env), 1, true);
+    if (r.status !== 200 || !rule.cutOk(r, who)) throw new Stop("연결 끊기가 뜻밖의 답을 했다: " + r.status);
     await sleep(KEY_WAIT);
     row.deadAfterCut = !(await alive(key));
     if (!row.deadAfterCut) throw new Stop("연결을 끊었는데 열쇠가 살아 있다");
+  };
+  const cutAlone = async (row) => {
+    const [a] = await submit(await login());
+    if (!won(a)) throw new Stop("첫 표가 거절됐다: " + why(a));
+    Object.assign(row, shape(a), { ms: [a.ms] });
+    if (!(await alive(a))) throw new Stop("방금 받은 열쇠가 안 된다");
+    await cut(row, a);
   };
   const round = async (step, run) => {
     for (;;) {
@@ -199,14 +219,23 @@ export async function measureLogin({ name, hidden, print, open = openLine, sleep
   try {
     env[KEY + "_ID"] = await hidden("앱 아이디(REST API 키 · Client ID): ");
     env[KEY + "_SECRET"] = keep(await hidden("비밀값(Client Secret): "));
-    for (let i = 0; i < 2; i++) await round("①", inTurn);
-    for (let i = 0; i < 5; i++) await round(i >= 2 && rule.unlink ? "②③" : "②", async (row) => {
+    if (cutOnly) rule.unlink = NAVER_CUT[1];
+    else if (name === "naver") {
+      say("네이버 개발자 안내의 「연동 해제(토큰 삭제)」 를 보고 고르세요.\n  1 = 주소 끝이 /oauth2.0/token 이고 grant_type=delete\n  2 = 주소 끝이 /oauth2.0/revoke\n  0 = 둘 다 아니거나 모르겠다(연결 끊기를 안 잰다)");
+      const pick = await hidden("번호 하나와 Enter(안 보입니다): ");
+      if (!/^[012]$/.test(pick)) throw new Stop("0 · 1 · 2 가운데 하나가 아니다");
+      rule.unlink = NAVER_CUT[pick] ?? null;
+      say("고른 번호: " + pick);
+    }
+    for (let i = 0; i < 3 && cutOnly; i++) await round("③", cutAlone);
+    for (let i = 0; i < 2 && !cutOnly; i++) await round("①", inTurn);
+    for (let i = 0; i < 5 && !cutOnly; i++) await round(i >= 2 && rule.unlink ? "②③" : "②", async (row) => {
       const key = await atOnce(row);
       if (i >= 2 && rule.unlink) await cut(row, key);
     });
     if (!rule.unlink) say("③ 은 비워 뒀다 — 이 회사의 연결 끊기 모양을 아직 모른다.");
   } catch (e) { stop = e instanceof Stop ? e.message : "도구 오류"; }
-  return finish({ name, rows, stop, logins, requests: count(), cut: !!rule.unlink }, say);
+  return finish({ name: cutOnly ? name + "-cut" : name, rows, stop, logins, requests: count(), cut: !!rule.unlink }, say);
 }
 
 // ── 사람 확인 회사 ── 표는 진짜 화면에서 사람이 직접 푼다. 아래 글을 그 화면의 개발자 도구에 붙인다.
@@ -283,12 +312,13 @@ function finish(r, say) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const name = process.argv[2];
-  if (process.argv.length !== 3 || !(Object.hasOwn(OUT, name) || name === "turnstile")) {
-    console.log("사용법: node scripts/measure-outside.mjs kakao | naver | turnstile   (비밀값은 실행한 뒤 물어본다)");
+  if (process.argv.length !== 3 || !(Object.hasOwn(OUT, name) || name === "naver-cut" || name === "turnstile")) {
+    console.log("사용법: node scripts/measure-outside.mjs kakao | naver | naver-cut | turnstile   (비밀값은 실행한 뒤 물어본다)");
     process.exit(2);
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) { console.log("사용자의 터미널에서 직접 돌려 주세요."); process.exit(2); }
   const io = { name, hidden: hiddenInput(), print: console.log, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
-  const r = await (name === "turnstile" ? measureTurnstile(io) : measureLogin(io));
+  const r = await (name === "turnstile" ? measureTurnstile(io)
+    : measureLogin(name === "naver-cut" ? { ...io, name: "naver", cutOnly: true } : io));
   process.exit(r.complete ? 0 : 1);
 }

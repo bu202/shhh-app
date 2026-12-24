@@ -144,6 +144,24 @@ export async function claimHuman(env, { token, now = Date.now() }) {
   return (r.meta?.changes ?? 0) === 1;
 }
 
+// ── 로그인 코드의 지문 — 같은 코드로 제공자를 부르는 콜백은 하나뿐이다([R-PROV-4] ② · 결정31-가) ─────────
+// 비유: 매표소에 표를 보내기 **전에** 표 번호를 우리 공책에 적고, 먼저 적은 한 사람만 보낸다. 네이버는 같은 코드를
+// 동시에 두 번 내면 둘 다 통과시켰다(2026-12-24 실측) — 그래서 「한 번만」을 회사의 약속이 아니라 여기서 지킨다.
+// ⛔ 제공자를 부른 **뒤**로 옮기지 않는다. 그러면 부름 둘이 이미 나가 있고, 진 쪽이 받은 열쇠가 어디에도 안 남는다.
+// ⛔ 이 왕복의 것임을 확인한 뒤에만 부른다(`bound`) — 앞에 두면 남이 만든 아무 주소나 공책을 채운다.
+// 종류 칸은 비워 표의 기본값(`legacy`)에 맡긴다. 어느 코드도 그 칸으로 고르지 않고, 새 이름을 더하려면 표를 다시
+// 짜야 한다. 무엇의 지문인지는 요약의 머리말(「code|」)이 가른다 — 다른 지문과 섞이지 않는다.
+// 서명된 표가 10분만 산다. 지문은 그 두 배를 남긴다 — 먼저 지워지면 같은 코드가 다시 나간다.
+export const LOGIN_CODE_MARK_TTL = 1200e3;
+export async function claimLoginCode(env, { provider, code, now = Date.now() }) {
+  const r = await env.DB.prepare(
+    `INSERT INTO consumed_signup_states (state_hash, key_version, expires_at)
+     SELECT ?, ?, ? WHERE {FENCE}
+     ON CONFLICT (state_hash) DO NOTHING`)
+    .bind(await markHash(env, "code", provider + "|" + code), TOMBSTONE_KEY_VERSION, now + LOGIN_CODE_MARK_TTL).run();
+  return (r.meta?.changes ?? 0) === 1;
+}
+
 // ── 표식 ⓐ — 유료 확인을 부르기 **전에** 따는 한 문장([R-ST-4] ② · [R-SEAL-7]) ─────────────
 // 넣기다(그 가입 시도의 첫 행). **쪽지가 살아 있을 때만**(noteExp > now) 넣고, 같은 번호의 행이
 // 이미 있으면 0행이다 — 이긴 요청 하나만 바깥을 부른다. 0행이면 부르지 않고 `signup_state_used`.

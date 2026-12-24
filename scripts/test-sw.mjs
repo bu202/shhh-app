@@ -183,4 +183,22 @@ const fire = async (fn) => {
   assert.ok(sw.store.has(CACHE), "새 세대 캐시가 없다");
 }
 
+// ── 13. 남의 출처는 **가로채지 않는다** ─────────────────────────────────
+// 워커 안의 fetch 에는 그 출처가 `connect-src` 에 있어야 한다는 규칙이 걸린다. 그래서 화면의 `script-src` 가 허락한
+// 사람 확인 스크립트도 워커가 대신 받으려는 순간 막힌다 — 워커가 화면을 맡은 손님에게는 위젯이 영영 안 떴다
+// (2026-12-24 사용자의 콘솔에서 찾았다). 수형 그림 한 곳만 예외다(`_headers` 가 그 출처를 따로 연다).
+{
+  const sw = runSW();
+  const taken = (url, method = "GET") => {
+    let hit = false;
+    sw.handlers.fetch({ request: { url, method }, respondWith: (p) => { hit = true; p.catch(() => {}); }, waitUntil: () => {} });
+    return hit;
+  };
+  for (const u of ["https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
+                   "https://static.cloudflareinsights.com/beacon.min.js", "https://sldict.korean.go.kr.evil.example/multimedia/a.jpg"])
+    assert.ok(!taken(u), `남의 출처를 워커가 가로챘다: ${u}`);
+  for (const u of [O + "/", O + "/js/app.js", O + "/?code=abc&state=xyz", IMG]) assert.ok(taken(u), `워커가 맡아야 할 요청을 놓았다: ${u}`);
+  assert.ok(!taken(O + "/api/me") && !taken(O + "/", "POST"), "개인 응답이나 쓰기 요청을 가로챘다");
+}
+
 console.log(`test-sw: 통과 — 로그인 왕복·API·실패 응답 미캐시, 정적 자산 ${assets.length}개 선캐시, 캐시 ${ver}, install→activate 세대 교체 · 선캐시 실패 · 청소 실패에도 claim`);

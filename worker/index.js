@@ -36,7 +36,7 @@ import {
   APP_RETURN_PATH, APP_SESSION_PATH, APP_FIELD, APP_VERIFIER_HASH_FIELD, APP_TICKET_SLOT, APP_ERROR_SLOT,
 } from "./app-contract.js";
 import {
-  TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash, claimHuman,
+  TOMBSTONE_KEY_VERSION, GATE6, gate6Open, IDV_DAY_MS, IDV_KEY_VERSION, openNote, makeNote, attemptHash, claimHuman, claimLoginCode,
   claimIdv, idvSubjectHash, sealBirthdate, birthdateKeyBytes, age14Ok, NOTE_TTL,
   GUEST_HASH_RE, gate4Open, noteKeyOk, providerKeyBytes, sealProviderKey, claimAccountStmt, ACCOUNT_CLAIM_GUARD,
 } from "./note.js";
@@ -357,9 +357,9 @@ const readyProviders = (env) => Object.keys(P).filter((n) => providerPossible(en
 //                   여기 있는 이유: 지울 수 없는 계정을 새로 만들면 privacy.html 의 약속이
 //                   만드는 순간 거짓이 된다.
 export const loginPossible = (env) => !!(env.DB && env.LEDGER && appOrigin(env)
-  && env.STATE_KEY && env.RL_KEY && env.SESSION_ENVELOPE_KEY);
+  && env.STATE_KEY && env.RL_KEY && env.SESSION_ENVELOPE_KEY && env.TOMBSTONE_KEY);   // 마지막 것은 로그인 코드의 지문
 export const signupPossible = (env) => loginPossible(env)
-  && !!(env.SIGNUP_STATE_KEY && env.TOMBSTONE_KEY && env.DELETION_KEY
+  && !!(env.SIGNUP_STATE_KEY && env.DELETION_KEY
         && env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY);
 
 // ── 남용 방어 계약 v2 ────────────────────────────────────────────────────
@@ -2397,6 +2397,8 @@ async function finishAuth(env, req, url, name) {
 
   const code = url.searchParams.get("code");
   if (!code) return out("denied");
+  // 같은 코드를 실은 콜백이 둘이면 먼저 적은 하나만 제공자를 부른다. 진 쪽의 답은 「이미 쓴 코드」와 같다([R-PROV-4]).
+  if (!(await claimLoginCode(env, { provider: name, code }))) return out("provider_failed");
 
   // ── 여기서부터는 되돌릴 수 없다 — 외부 호출 2회가 나가고 code 가 소비된다 ──
   const who = await verifyProvider(env, places.redirect, name, code, raw);

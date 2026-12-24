@@ -372,6 +372,40 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
     [true, false, false, false, true], t("미리보기 장부 검사가 헛돈다"));
   assert.ok(split(parse(ROOT)), t("최상위에 LEDGER 가 있는데 미리보기 배포가 운영 장부를 본다 — env.preview 에 시험 장부 둘을 먼저 적는다(절차서 §19-2)"));
 
+  // 연습용 가게와 연습용 크론은 **같은 연습 장부 한 쌍**을 보고, 운영의 장부 · 보관함 · KV 를 하나도 안 가리킨다.
+  const pre = parse(ROOT).env.preview, stg = parse("worker/cleanup/wrangler.staging.jsonc"), live = parse(CLEANUP_TEMPLATE);
+  assert.deepEqual(pre.d1_databases, stg.d1_databases, t("연습용 가게와 연습용 크론이 다른 장부를 본다"));
+  for (const d of pre.d1_databases) assert.ok(/-staging$/.test(d.database_name) && !live.d1_databases.concat(parse(ROOT).d1_databases).some((x) => x.database_id === d.database_id || x.database_name === d.database_name), t(`연습용 설정이 운영 장부를 가리킨다: ${d.database_name}`));
+  assert.ok(stg.r2_buckets.every((b) => /-staging$/.test(b.bucket_name)) && /-staging$/.test(stg.name) && pre.kv_namespaces.length === 0, t("연습용 설정이 운영의 보관함 · 이름 · KV 를 쓴다"));
+  // 연습은 운영과 같은 모양이라야 뜻이 있다 — 다른 것은 이름 · 장부 · 보관함뿐이다.
+  const shape = ({ name, d1_databases, r2_buckets, ...c }) => JSON.stringify([c, d1_databases.map((d) => d.binding), r2_buckets.map((b) => b.binding)]);
+  assert.equal(shape(stg), shape(live), t("연습용 크론의 설정이 운영 템플릿과 다르다"));
+
+  // 연습용 비밀값 등록 도구 — 등록 명령은 환경을 빼면 운영에 넣는다. 언제나 `preview` 이고, 값은 인자 · 화면에 없다.
+  {
+    const { main, NAMES } = await import("./staging-secrets.mjs");
+    const go = (o = {}) => {
+      const has = { production: ["RL_KEY"], preview: [...(o.preview || [])] }, calls = [], said = [], saved = [];
+      const run = (args, input) => {
+        calls.push(args); const env = args[args.indexOf("--env") + 1];
+        if (args[0] === "bulk") { if (o.fail) return { status: 1, stdout: "" }; has[o.leak ? "production" : env].push(...Object.keys(JSON.parse(input))); calls.input = input; return { status: 0, stdout: "" }; }
+        return { status: 0, stdout: o.mute ? "" : `The "${env}" environment of your Pages project\n` + has[env].map((n) => `  - ${n}: Value Encrypted\n`).join("") };
+      };
+      let err = null; try { main({ run, say: (m) => said.push(m), save: (x) => saved.push(x) }); } catch (e) { err = e.message; }
+      return { err, calls, said: said.join(), saved };
+    };
+    const ok = go(), values = Object.values(JSON.parse(ok.calls.input));
+    assert.equal(ok.err, null, t("연습용 비밀값 도구가 끝까지 못 갔다: " + ok.err));
+    assert.ok(ok.calls.every((a) => a.includes("--env")) && ok.calls.filter((a) => a[0] === "bulk").every((a) => a[a.indexOf("--env") + 1] === "preview"), t("★ 연습용 비밀값을 운영에 등록한다"));
+    assert.ok(new Set(values).size === NAMES.length && values.every((v) => Buffer.from(v, "base64url").length === 32 && !ok.said.includes(v) && !JSON.stringify(ok.calls.slice()).includes(v)), t("비밀값이 겹치거나 짧거나 화면 · 인자에 나온다"));
+    assert.ok(ok.saved.length === 1 && ok.saved[0].includes(JSON.parse(ok.calls.input).READY_KEY), t("준비 창구의 열쇠를 안 남겼다"));
+    for (const [o, why] of [[{ preview: ["RL_KEY"] }, /이미 비밀값/], [{ mute: true }, /못 읽었다/]]) { const r = go(o); assert.ok(why.test(r.err) && !r.calls.input && !r.saved.length, t("멈춰야 하는데 등록했다: " + r.err)); }
+    const again = go({ preview: NAMES });
+    assert.ok(again.err === null && !again.calls.input && !again.saved.length, t("다 등록된 뒤 다시 치면 새 열쇠로 덮어쓴다: " + again.err));
+    for (const o of [{ fail: true }, { leak: true }]) assert.ok(go(o).err, t("등록이 어긋났는데 성공이라 한다"));
+    for (const n of NAMES) assert.ok(R("docs/OPS_RUNBOOK.md").includes("`" + n + "`"), t(`절차서에 없는 비밀값을 등록한다: ${n}`));
+  }
+
   // 비밀값끼리 대신 쓰지 않는다([R-DB-4]) — 하나가 없을 때 다른 것으로 때우는 문장이 0건.
   const all = ["worker/index.js", "worker/note.js", "worker/leave.js", "worker/ledger.js", "worker/ops.js", "worker/cleanup/index.js"].map(R).join("\n");
   const swap = /env\.\w*(?:KEY|SECRET)\b\s*(?:\|\||\?\?)\s*(?:\w+\.)?env\.\w*(?:KEY|SECRET)\b/;

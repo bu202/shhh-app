@@ -38,6 +38,8 @@ const dumpAll = (env) => {
       for (const row of db.prepare(`SELECT * FROM "${name}"`).all()) out.push(Object.values(row).map(String).join(" "));
   return out.join("\n");
 };
+// 콜백은 로그인 코드의 지문을 한 줄씩 남긴다([R-PROV-4] ②). 사람 확인 · 본인확인이 남긴 줄만 본다.
+const marksOf = (env) => env.DB._db.prepare("SELECT * FROM consumed_signup_states WHERE kind <> 'legacy'").all();
 const setCap = (v) => { GATE6.noteMax = v; };
 
 // ── 가짜 바깥 — 제공자(열쇠 · 회원번호)와 사람 확인 회사. **부른 횟수를 센다.** ──
@@ -162,8 +164,10 @@ setCap(CAP);
   assert.equal(await open4(env, r.note, { guest: "someone-else" }), null, t("S2: 다른 손님의 짝 열쇠로 쪽지가 열렸다"));
   assert.equal(await open4(env, r.note, { provider: "naver" }), null, t("S2: 다른 제공자로 쪽지가 열렸다"));
   // [R-SEAL-10] ① — 본관에 아무것도 안 남는다(계정 · 세션 · 정책 기록 · 열쇠).
-  for (const tb of ["users", "sessions", "policy_events", "consumed_signup_states"])
+  for (const tb of ["users", "sessions", "policy_events"])
     assert.equal(count(env, tb), 0, t(`S2: 첫 쪽지 콜백이 ${tb} 에 썼다`));
+  // 남는 것은 로그인 코드의 지문 한 줄뿐이다([R-PROV-4] ②) — 요약과 만료만 있고 누구인지는 없다.
+  assert.equal(count(env, "consumed_signup_states"), 1, t("S2: 첫 쪽지 콜백의 표식이 코드 지문 하나가 아니다"));
   const all = dumpAll(env);
   for (const [what, v] of [["제공자 열쇠", TOKEN], ["쪽지", r.note], ["잠긴 열쇠", p.pk], ["회원번호", "first-1"]])
     assert.ok(!all.includes(v), t(`S2: 두 DB 에 ${what} 가 남았다`));
@@ -230,7 +234,7 @@ setCap(CAP);
   assert.ok(ext.tsBody.includes("ts-token"), t("S6: 손님의 사람 확인 표를 회사에 보내지 않았다"));
   const p5 = await openNote(env, ok.note, { provider: "kakao", expect: 5, guest: G, noteMax: CAP });
   assert.ok(p5 && p5.a === p4.a && p5.g === p4.g && p5.pk === p4.pk && p5.u === p4.u && !!p5.u, t("S6: 단계 5 쪽지가 앞 쪽지의 값을 옮기지 않았다"));
-  const marks = env.DB._db.prepare("SELECT * FROM consumed_signup_states").all();
+  const marks = marksOf(env);
   assert.ok(marks.length === 1 && marks[0].kind === "human" && marks[0].idv_claimed_at === null && marks[0].account_claimed_at === null,
     t("S6 · 141r: 가입 5 가 남긴 것이 표 지문 한 줄이 아니다 — 본인확인 표식은 가입 6 의 몫이다"));
   assert.equal(ext.provider, 0, t("S6: 가입 5 가 제공자를 불렀다"));
@@ -252,7 +256,7 @@ setCap(CAP);
     assert.equal(r.body && r.body.humanCheck, true, t(`S6(${label}): 사람 확인이 필요하다고 안 알려준다`));
     assert.equal(r.body && r.body.code, "human_check_required", t(`S6(${label}): 이름표가 다르다`));
     assert.equal(r.set, null, t(`S6(${label}): 사람 확인 실패가 가입 쿠키를 건드렸다`));
-    assert.equal(count(env, "consumed_signup_states"), 1, t(`S6(${label}): 통과하지 못한 표의 지문을 적었다`));
+    assert.equal(marksOf(env).length, 1, t(`S6(${label}): 통과하지 못한 표의 지문을 적었다`));
   }
   ext.ts = { success: true, action: "signup", hostname: HOST };
   // Origin 없음 → 403 · 회사 호출 0.
@@ -279,7 +283,7 @@ setCap(CAP);
     assert.equal(r.body.code, "human_check_retry", t(`S6b(${label}): 이름표가 ${r.body.code} 다`));
     assert.equal(r.body.error, "사람 확인을 잠시 사용할 수 없어요. 잠시 뒤 다시 시도해 주세요", t(`S6b(${label}): 문장이 다르다`));
     assert.equal(r.set, null, t(`S6b(${label}): 가입 쿠키를 건드렸다`));
-    assert.equal(count(env, "consumed_signup_states"), 0, t(`S6b(${label}): 통과하지 못한 표의 지문을 적었다`));
+    assert.equal(marksOf(env).length, 0, t(`S6b(${label}): 통과하지 못한 표의 지문을 적었다`));
   }
 }
 
@@ -305,7 +309,7 @@ setCap(CAP);
     assert.equal(r.set, null, t(`S6c(${label}): 이미 쓴 표가 가입 쿠키를 건드렸다`));
   }
   // 지문 한 줄 — 원문은 어디에도 없고, 표가 살아 있는 5분보다 오래 남는다.
-  const row = env.DB._db.prepare("SELECT * FROM consumed_signup_states").all();
+  const row = marksOf(env);
   assert.equal(row.length, 1, t(`S6c: 지문이 ${row.length}줄이다`));
   assert.ok(HUMAN_MARK_TTL >= 300e3 && row[0].expires_at >= before + HUMAN_MARK_TTL, t("S6c: 표보다 지문이 먼저 지워진다"));
   assert.ok(!dumpAll(env).includes(T), t("S6c: 표 원문이 장부에 남았다"));
@@ -361,7 +365,7 @@ setCap(CAP);
     headers: { Origin: ORIGIN, "Content-Type": "application/json", "CF-Connecting-IP": ip(), Cookie: "shh_g=" + note, "X-Shh-Guest": G },
     body: JSON.stringify({ provider: "kakao", idv: "result-token" }) }), env);
   assert.notEqual(res.status, 204, t("S8 · 141l: 사람 확인 없이 본인확인 창구를 지났다"));
-  assert.equal(count(env, "consumed_signup_states"), 0, t("S8 · 141l: 사람 확인 없이 표식 ⓐ 가 남았다"));
+  assert.equal(marksOf(env).length, 0, t("S8 · 141l: 사람 확인 없이 표식 ⓐ 가 남았다"));
 }
 
 // ══ S9 · 136 · 141v. 소스 — 사람 확인을 부르는 자리는 가입 5 하나 · 크론 밖에서 표식을 지우는 길 0 · 옛 문 0 ══

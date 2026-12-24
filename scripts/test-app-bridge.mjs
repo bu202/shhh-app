@@ -46,6 +46,7 @@ const hit = (env, path, { method = "GET", cookie = "", headers = {}, body } = {}
     headers: { ...(cookie && { Cookie: cookie }), "CF-Connecting-IP": `203.0.113.${(++ip % 250) + 1}`, ...headers },
   }), env);
 const cookies = (res) => Object.fromEntries(res.headers.getSetCookie().map((c) => c.split(";")[0].split(/=(.*)/s).slice(0, 2)));
+const cleared = (res) => cookies(res).shh_t === "";
 const slot = (res, name) => (new URL(res.headers.get("Location") || "x:").hash.match(new RegExp(`^#${name}=(.*)$`)) || [])[1];
 
 // 제공자 흉내. `answer` 로 토큰 · 회원 답을 바꾼다. 부른 요청을 전부 남긴다.
@@ -67,7 +68,8 @@ async function start(env, guest, { provider = "kakao", verifier = randomBytes(32
   const u = new URL(res.headers.get("Location"));
   return { verifier, txn: cookies(res).shh_t, state: u.searchParams.get("state"), redirect: u.searchParams.get("redirect_uri") };
 }
-const callback = (env, s, { provider = "kakao", cookie = "shh_t=" + s.txn, q = "code=c1", door = "cb" } = {}) =>
+let codes = 0;   // 진짜 제공자처럼 로그인마다 새 코드다 — 같은 코드는 우리 서버가 한 번만 받는다([R-PROV-4] ②)
+const callback = (env, s, { provider = "kakao", cookie = "shh_t=" + s.txn, q = "code=c" + ++codes, door = "cb" } = {}) =>
   hit(env, `/${door}/${provider}?${q}&state=${encodeURIComponent(s.state)}`, { cookie });
 const mkUser = async (env, subject) => {
   const th = await stateTombstone(env, "seed-" + subject);
@@ -206,9 +208,10 @@ async function ticket(env, subject = "m1") {
 {
   const env = makeEnv();
   await mkUser(env, "m1");
-  const stored = () => ["sessions", "app_handoff_tickets", "consumed_signup_states"].map((x) => count(env, x)).join();
+  // 제공자를 부르러 간 콜백은 코드의 지문 한 줄을 남긴다([R-PROV-4] ②) — 그것 말고는 0 이어야 한다.
+  const stored = () => [count(env, "sessions"), count(env, "app_handoff_tickets"),
+    all(env, "SELECT COUNT(*) n FROM consumed_signup_states WHERE kind <> 'legacy'")[0].n].join();
   const before = stored();
-  const cleared = (res) => cookies(res).shh_t === "";
   const guests = () => logs.filter((l) => l.startsWith("[auth]")).map((l) => (l.match(/guest=(\S+)/) || [])[1]);
 
   // 표를 못 읽는다(없음 · 서명이 틀림 · 만료): 화면 · 쿠키 그대로 · 손님 「알 수 없음」.
@@ -488,6 +491,66 @@ const body401 = async (res) => [res.status, JSON.stringify(await res.json()), [.
   env.DB.batch = (st) => { env.DB._db.exec("UPDATE write_fence SET epoch = epoch + 1"); return batch(st); };
   assert.equal((await redeem(env, y.rc, y.verifier)).status, 503, t("울타리 불일치가 503 이 아니다"));
   assert.equal(all(env, "SELECT COUNT(*) n FROM app_handoff_tickets WHERE consumed_at IS NOT NULL")[0].n, 0, t("울타리 불일치가 번호표를 썼다"));
+}
+
+// ══ 155 · [R-PROV-4] ②. 같은 코드로 제공자를 부르는 콜백은 하나뿐이다(결정31-가) ══
+// 가짜 제공자는 같은 코드를 **몇 번이든 통과시킨다** — 네이버가 실제로 그랬다(2026-12-24). 막는 것은 우리 장부다.
+{
+  const tokens = () => calls.filter((c) => c.url.includes("token")).length;
+  const marks = (env) => all(env, "SELECT * FROM consumed_signup_states WHERE state_hash NOT IN (SELECT state_hash FROM consumed_signup_states WHERE expires_at = 1)");
+  const seeded = async (extra) => { const env = makeEnv(extra); await mkUser(env, "m1"); env.DB._db.exec("UPDATE consumed_signup_states SET expires_at = 1"); return env; };
+  const won = { web: (r) => slot(r, "login")?.startsWith("ok"), app: (r) => !!slot(r, APP_TICKET_SLOT), exchange: (r) => r.status === 200 };
+  const lost = { web: (r) => slot(r, "login") === "fail", app: (r) => slot(r, APP_ERROR_SLOT) === "login_failed", exchange: (r) => r.status === 400 };
+  for (const [name, guest, o] of [["web", "web", {}], ["app", "app", {}], ["exchange", "web", { provider: "naver", door: "exchange" }]]) {
+    const env = await seeded();
+    if (name === "exchange") env.DB._db.exec("UPDATE users SET provider = 'naver'");
+    const s = await start(env, guest, o), q = "code=one-code-raw-" + name, before = Date.now();
+    const rs = await withProvider(good("m1"), () => Promise.all([0, 1].map(() => callback(env, s, { ...o, q }))));
+    assert.equal(tokens(), 1, t(`155 동시: ${name} — 같은 코드로 제공자를 ${tokens()}번 불렀다`));
+    assert.deepEqual([rs.filter(won[name]).length, rs.filter(lost[name]).length], [1, 1], t(`155 동시: ${name} — 이긴 쪽과 진 쪽이 하나씩이 아니다(${rs.map((r) => r.status + " " + r.headers.get("Location"))})`));
+    assert.equal(count(env, "sessions") + count(env, "app_handoff_tickets"), 1, t(`155 동시: ${name} — 출입증이나 번호표가 하나가 아니다`));
+    // 쿠키를 남긴 채 다시 내도 제공자를 부르지 않는다.
+    const again = await withProvider(good("m1"), () => callback(env, s, { ...o, q }));
+    assert.deepEqual([tokens(), lost[name](again), cleared(again)], [0, true, true], t(`155 재시도: ${name} — 이미 쓴 코드로 또 불렀거나 답이 다르다`));
+    // 지문 한 줄 — 원문은 없고, 서명된 표(10분)보다 오래 남는다.
+    const m = marks(env);
+    assert.ok(m.length === 1 && m[0].expires_at > before + 600e3 && !JSON.stringify(m).includes("one-code-raw"), t(`155: ${name} — 코드 지문이 한 줄이 아니거나 원문이 있거나 표보다 먼저 지워진다`));
+    // 새 코드면 다시 들어온다 — 막는 것은 코드이지 손님이 아니다.
+    assert.ok(won[name](await withProvider(good("m1"), async () => callback(env, await start(env, guest, o), o))), t(`155: ${name} — 새 코드인데 막혔다`));
+  }
+  { // 다른 회사가 우연히 같은 글자의 코드를 줘도 서로 막지 않는다.
+    const env = await seeded(), q = "code=same-letters";
+    const k = await withProvider(good("m1"), async () => callback(env, await start(env, "web"), { q }));
+    const n2 = await withProvider(good("m1"), async () => callback(env, await start(env, "web", { provider: "naver" }), { q, provider: "naver", door: "exchange" }));
+    assert.ok(won.web(k) && tokens() === 1 && (await n2.json()).code === "signup_required", t("155: 다른 회사의 같은 글자 코드를 이미 쓴 것으로 봤다"));
+  }
+  // 지문을 적은 뒤 회사가 거절하거나 답을 못 해도 손님은 갇히지 않는다 — 그 코드만 끝나고, 새 로그인은 바로 된다.
+  for (const [why, answer] of [["거절", () => Response.json({ error: "invalid_grant" }, { status: 400 })], ["무응답", () => { throw new TypeError("net"); }]]) {
+    const env = await seeded(), s = await start(env, "web"), q = "code=spent-" + marks(env).length;
+    await withProvider(answer, () => callback(env, s, { q }));
+    const same = await withProvider(good("m1"), () => callback(env, s, { q }));
+    assert.deepEqual([slot(same, "login"), calls.length], ["fail", 0], t(`155 회복: ${why} 뒤 같은 코드로 제공자를 또 불렀다`));
+    assert.ok(won.web(await withProvider(good("m1"), async () => callback(env, await start(env, "web")))), t(`155 회복: ${why} 뒤 새 로그인이 막혔다`));
+  }
+  { // 이 왕복의 것이 아니거나 코드가 없으면 공책에도 안 적는다 — 남이 만든 주소로 공책을 채우지 못한다.
+    const env = await seeded(), s = await start(env, "web");
+    for (const o of [{ cookie: "shh_t=other" }, { cookie: "" }, { q: "error=access_denied" }, { q: "code=" }])
+      await withProvider(good("m1"), () => callback(env, s, o));
+    assert.deepEqual([marks(env).length, tokens()], [0, 0], t("155: 제공자를 부르지 않는 콜백이 코드 지문을 적었다"));
+  }
+  { // 적지 못하면 부르지 않는다 — 장부 고장 · 점검이 끼어든 때 · 지문 열쇠가 없는 배포.
+    const env = await seeded();
+    env.DB._db.exec("CREATE TRIGGER no_mark BEFORE INSERT ON consumed_signup_states BEGIN SELECT RAISE(ABORT, 'broken'); END");
+    const r = await withProvider(good("m1"), async () => callback(env, await start(env, "web")));
+    assert.deepEqual([r.status, calls.length, count(env, "sessions")], [500, 0, 0], t("155: 지문을 못 적었는데 제공자를 불렀다"));
+    const env2 = await seeded(), s2 = await start(env2, "web");
+    const r2 = await withProvider(good("m1"), () => callback({ ...env2, TOMBSTONE_KEY: undefined }, s2));
+    assert.deepEqual([slot(r2, "login"), calls.length], ["fail", 0], t("155: 지문 열쇠가 없는 배포가 제공자를 불렀다"));
+    const env3 = await seeded(), s3 = await start(env3, "web"), prepare = env3.DB.prepare;
+    env3.DB.prepare = (q) => { if (/INSERT INTO consumed_signup_states/.test(q)) env3.DB._db.exec("UPDATE write_fence SET epoch = epoch + 1"); return prepare(q); };
+    await withProvider(good("m1"), () => callback(env3, s3));
+    assert.deepEqual([calls.length, count(env3, "sessions")], [0, 0], t("155: 점검이 끼어들었는데 제공자를 불렀다"));
+  }
 }
 
 // ══ 정리 크론 ══════════════════════════════════════════════════════════════

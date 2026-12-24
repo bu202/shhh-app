@@ -25,6 +25,16 @@ const server = http.createServer(async (req, res) => {
   const nth = form.code ? use(form.code) : form.response ? use(form.response) : 0;
   await wait(c.slow ?? 12);
   if (c.odd && c.odd.i === i) return say(c.odd.status, c.odd.j);
+  // 네이버의 끊기 두 모양 — 칸이 하나라도 다르면 모르는 요청이다.
+  const cutKey = at === "nid.naver.com/oauth2.0/token" && form.grant_type === "delete" && form.service_provider === "NAVER" ? form.access_token
+    : at === "nid.naver.com/oauth2.0/revoke" ? form.token : null;
+  if (cutKey) {
+    c.cuts = (c.cuts || 0) + 1;
+    if (form.client_id !== "typed-public-client-id" || form.client_secret !== "typed-client-secret-value") return say(401, { error: "invalid_client" });
+    if (c.cutError) return say(200, { error: "invalid_request" });
+    if (!c.fakeCut) c.dead.add(cutKey);
+    return at.endsWith("/revoke") ? (res.writeHead(200), res.end()) : say(200, { access_token: cutKey, result: "success" });
+  }
   if (at.endsWith("/token")) {
     if (nth > 0 && !c.twice) { if (c.kills) c.dead.add("AT-secret-" + form.code); return say(400, { error: c.error ?? "invalid_grant", error_code: "KOE320" }); }
     return say(200, { access_token: "AT-secret-" + form.code + (nth ? "-b" : ""), refresh_token: "RT-secret-" + form.code, expires_in: "21599", refresh_token_expires_in: 5183999 });
@@ -44,7 +54,7 @@ async function run(name, o = {}) {
   const out = [], typed = [], slept = [], called = [];
   let k = 0, codes = 0;
   const io = {
-    name, print: (m) => out.push(m), sleep: async (ms) => { slept.push(ms); },
+    name, cutOnly: o.cutOnly, print: (m) => out.push(m), sleep: async (ms) => { slept.push(ms); },
     open: async (url) => {
       called.push(url);
       const send = await openLine(LOCAL + new URL(url).host + new URL(url).pathname), late = o.apart && k++ % 2;
@@ -52,6 +62,7 @@ async function run(name, o = {}) {
     },
     hidden: async (q) => {
       const last = out.at(-1) || "";
+      if (q.includes("번호")) return o.pick ?? "0";
       let v = "typed-" + (q.includes("비밀") ? "client-secret-value" : "public-client-id");
       if (q.includes("돌아온 주소")) {
         const u = new URL(last.match(/https:\S+/)?.[0] ?? co.lastUrl); co.lastUrl = String(u);
@@ -91,6 +102,29 @@ const hits = (log, end) => log.filter((l) => l.at.endsWith(end)).length;
   assert.ok(r.complete && r.cut === false, t(`네이버: 끝까지 못 갔다(${r.stop})`));
   assert.deepEqual([r.logins, log.length, hits(log, "/unlink")], [7, 23, 0], t("네이버: 모르는 연결 끊기를 보냈거나 횟수가 다르다"));
   assert.equal(log[0].form.redirect_uri, "https://withshhh.com/", t("네이버: 돌아올 주소가 서버와 다르다"));
+}
+// 네이버 연결 끊기 — 사용자가 안내를 보고 고른 모양만 보낸다. 본문 없는 200 도 답이고, 증명은 열쇠가 죽었나다.
+for (const [pick, end] of [["1", "nid.naver.com/oauth2.0/token"], ["2", "nid.naver.com/oauth2.0/revoke"]]) {
+  const { r, log } = await run("naver", { pick });
+  assert.ok(r.complete && r.cut === true && r.rows.slice(4).every((x) => x.deadAfterCut === true), t(`네이버 끊기 ${pick}: 끝까지 못 갔다(${r.stop})`));
+  assert.deepEqual([r.logins, log.length, log.filter((l) => l.at === end && !l.form.code).length], [7, 29, 3], t(`네이버 끊기 ${pick}: 횟수나 주소가 다르다`));
+  for (const [o, why] of [[{ fakeCut: true }, /열쇠가 살아 있다/], [{ cutError: true }, /뜻밖의 답/]]) {
+    const bad = await run("naver", { pick, ...o });
+    assert.ok(!bad.r.complete && why.test(bad.r.stop || ""), t(`네이버 끊기 ${pick}: 안 끊겼는데 넘어갔다(${bad.r.stop})`));
+  }
+}
+{ // 끊기만 — 표는 한 번씩만 내고 번호를 묻지 않는다. 한 번이라도 안 끊기면 거기서 멈춘다.
+  const { r, log, slept } = await run("naver", { cutOnly: true, pick: "9" });
+  assert.ok(r.complete && r.name === "naver-cut" && r.rows.length === 3 && r.rows.every((x) => x.step === "③" && x.deadAfterCut === true), t(`네이버 끊기만: 끝까지 못 갔다(${r.stop})`));
+  assert.deepEqual([r.logins, log.length, log.filter((l) => l.form.code).length, log.filter((l) => l.form.grant_type === "delete").length, slept.length], [3, 12, 3, 3, 3], t("네이버 끊기만: 횟수가 다르다"));
+  for (const [o, why] of [[{ fakeCut: true }, /열쇠가 살아 있다/], [{ cutError: true }, /뜻밖의 답/]]) {
+    const bad = await run("naver", { cutOnly: true, ...o });
+    assert.ok(!bad.r.complete && bad.r.rows.length === 1 && why.test(bad.r.stop || ""), t(`네이버 끊기만: 안 끊겼는데 넘어갔다(${bad.r.stop})`));
+  }
+}
+{
+  const { r, log } = await run("naver", { pick: "9" });
+  assert.ok(!r.complete && log.length === 0, t("네이버: 모르는 번호인데 회사를 불렀다"));
 }
 
 // ── 약속이 깨지는 회사: 그 자리에서 멈춘다 ──

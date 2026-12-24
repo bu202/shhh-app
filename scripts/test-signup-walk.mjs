@@ -63,12 +63,13 @@ const browser = () => {
     return res;
   } };
 };
+let codes = 0;   // 로그인마다 새 코드다([R-PROV-4] ②)
 // 로그인 시작 → 제공자가 돌려보냄. 네이버만 화면이 code 를 받아 교환 창구로 넘긴다.
 async function login(b, provider) {
   const s = await b.go(`/login/${provider}?n=N1&g=${encodeURIComponent(await guestHash(G))}`);
   assert.equal(s.status, 302, t(`${provider}: 로그인 시작이 ${s.status} 다`));
   const state = encodeURIComponent(new URL(s.headers.get("Location")).searchParams.get("state"));
-  return b.go(`/${provider === "naver" ? "exchange" : "cb"}/${provider}?code=c1&state=${state}`);
+  return b.go(`/${provider === "naver" ? "exchange" : "cb"}/${provider}?code=c${++codes}&state=${state}`);
 }
 const users = () => env.DB._db.prepare("SELECT * FROM users ORDER BY created_at").all();
 

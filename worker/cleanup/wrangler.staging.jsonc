@@ -1,0 +1,16 @@
+{
+  // 연습용 정리 크론 — 운영 것과 이름 · 장부 · 보관함이 전부 다르다. 나머지 칸의 까닭은 `wrangler.example.jsonc` 에 있다.
+  //   npx wrangler deploy --config worker/cleanup/wrangler.staging.jsonc
+  // ⛔ 여기 운영 장부나 운영 보관함의 이름을 적지 않는다 — `scripts/test-config.mjs` 가 잰다.
+  "name": "shhh-cleanup-staging",
+  "main": "index.js",
+  "compatibility_date": "2026-08-07",
+  "observability": { "enabled": true },
+  "workers_dev": false,
+  "triggers": { "crons": ["0 * * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "shhh-db-order-staging", "database_id": "5d9fa838-b4bc-42e1-a700-fb0e7390fbb3" },
+    { "binding": "LEDGER", "database_name": "shhh-ledger-order-staging", "database_id": "01e20247-a41d-46fe-a517-c533069c22f5" }
+  ],
+  "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "shhh-backups-staging" }]
+}
