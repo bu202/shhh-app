@@ -63,9 +63,12 @@ async function run(name, o = {}) {
     hidden: async (q) => {
       const last = out.at(-1) || "";
       if (q.includes("번호")) return o.pick ?? "0";
+      if (q.includes("글자 수")) { assert.match(q, /아이디 \d+ · 비밀값 \d+\n/, t("글자 수를 안 보여 줬다")); return o.match ?? "1"; }
       let v = "typed-" + (q.includes("비밀") ? "client-secret-value" : "public-client-id");
+      if (o.first && !k++) return o.first;
       if (q.includes("돌아온 주소")) {
         const u = new URL(last.match(/https:\S+/)?.[0] ?? co.lastUrl); co.lastUrl = String(u);
+        if (Array.isArray(o.paste) ? o.paste.length : o.paste) return Array.isArray(o.paste) ? o.paste.shift() : o.paste;
         if (o.wrong && !co.wronged) { co.wronged = true; return "https://withshhh.com/?code=other&state=other"; }
         v = u.searchParams.get("redirect_uri") + (o.denied ? "?error=access_denied" : "?code=code-secret-" + ++codes) + "&state=" + u.searchParams.get("state");
         typed.push("code-secret-" + codes);
@@ -127,6 +130,16 @@ for (const [pick, end] of [["1", "nid.naver.com/oauth2.0/token"], ["2", "nid.nav
   assert.ok(!r.complete && log.length === 0, t("네이버: 모르는 번호인데 회사를 불렀다"));
 }
 
+// 첫 칸에 비밀값이 들어왔거나(같은 값 · 일부) 사람이 글자 수가 다르다고 하면, 주소도 요청도 없이 그 까닭으로 멈춘다.
+for (const [name, cutOnly] of [["naver", true], ["kakao"], ["turnstile"]]) {
+  for (const [o, why] of [[{ first: "typed-client-secret-value" }, /^첫 칸에 둘째 칸의 값/], [{ first: "ab-typed-client-secret-value" }, /^첫 칸에 둘째 칸의 값/],
+    [{ match: "0" }, /^글자 수가 맞지 않는다/], [{ match: "" }, /^글자 수가 맞지 않는다/]]) {
+    const { r, log, out } = await run(name, { cutOnly, ...o });
+    assert.ok(!r.complete && why.test(r.stop || "") && !r.logins && r.rows.length === 0 && log.length === 0 && !out.some((m) => m.includes("https://")),
+      t(`${name}: 두 칸을 가르지 않고 넘어갔다(${JSON.stringify(o)} · ${r.stop})`));
+  }
+}
+
 // ── 약속이 깨지는 회사: 그 자리에서 멈춘다 ──
 for (const [label, o, rows, why] of [
   ["차례로 두 번 통과", { twice: true }, 1, /같은 표가 두 번 통과/],
@@ -168,6 +181,20 @@ for (const [label, o, extra] of [["답이 끊긴다", { drop: 2 }, 1], ["서버 
 {
   const { r, out } = await run("kakao", { wrong: true });
   assert.ok(r.complete && r.logins === 7 && out.some((m) => m.includes("이번 로그인의 주소가 아니에요")), t("다른 로그인의 주소를 받아들였거나 로그인을 버렸다"));
+}
+
+// 못 읽은 주소는 까닭을 말한다 — 결과 줄만 받아도 무엇을 고칠지 안다. 붙인 글자는 되돌려 찍지 않는다.
+for (const [paste, why] of [["https://withshhh.com/", /지워졌다 — withshhh\.com 의 자바스크립트/], ["https://nid.naver.com/oauth2.0/authorize?state=pasted-xyz", /로그인하기 전/],
+  ["https://example.com/?code=pasted-xyz&state=1", /돌아올 자리의 주소가 아니다/], ["https://withshhh.com/?code=pasted-xyz&state=1", /다른 로그인의 주소다/],
+  ["https://withshhh.com/?error=pasted-xyz", /로그인 표식이 없는 주소다/], ["pasted-xyz", /주소 모양이 아니다/]]) {
+  const { r, log, out } = await run("naver", { cutOnly: true, paste });
+  assert.ok(!r.complete && r.logins === 1 && log.length === 0 && why.test(r.stop || "") && out.filter((m) => why.test(m)).length >= 4, t(`못 읽은 주소의 까닭이 다르다(${paste} · ${r.stop})`));
+  assert.ok(!out.join("\n").includes("pasted-xyz") && out.some((m) => m.includes("?code=dummy")), t("붙인 글자를 되돌려 찍었거나 먼저 볼 주소를 안 알렸다"));
+}
+
+{ // 지워진 주소를 비밀로 외우면 다음 로그인 주소까지 「비밀이 나간다」로 막힌다.
+  const { r } = await run("naver", { cutOnly: true, paste: ["withshhh.com", "https://withshhh.com/"] });
+  assert.ok(r.complete && r.logins === 3, t(`지워진 주소를 붙인 뒤 이어 가지 못했다(${r.stop})`));
 }
 
 // 회사가 오류 이름 자리에 우리 비밀을 되돌려 보내도 적지 않는다(run 이 화면과 결과를 훑는다).

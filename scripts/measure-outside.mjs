@@ -36,6 +36,13 @@ const NAVER_CUT = {
 };
 class Stop extends Error {}   // 곧바로 멈춘다
 class Lost extends Error {}   // 이 회차는 재지 못했다
+// 글자가 안 보이는 칸이라 같은 것을 두 번 붙이거나 뒤바꿔도 모른다. 첫 칸의 값은 곧 화면에 찍히므로 그 전에 가른다.
+// 뒤바뀜은 모양으로 가를 근거가 없어 글자 수만 보여 주고 사람이 정한다(두 값의 글자 수가 같으면 못 가른다).
+const apart = async (hidden, id, secret) => {
+  if (id.includes(secret)) throw new Stop("첫 칸에 둘째 칸의 값이 들어 있다 — 첫 칸은 아이디, 둘째 칸은 비밀값이다");
+  const yes = await hidden(`받은 글자 수: 아이디 ${id.length} · 비밀값 ${secret.length}\n회사 화면의 글자 수와 맞으면 1, 아니면 0 을 치고 Enter(안 보입니다): `);
+  if (yes !== "1") throw new Stop("글자 수가 맞지 않는다고 했다 — 처음부터 다시 돌린다");
+};
 
 // ── 보내기 ── 연결을 먼저 열고, 보낼 글을 다 넘긴 때와 첫 답이 온 때를 적는다. 재전송도 주소 따라가기도 없다.
 export async function openLine(url) {
@@ -131,17 +138,27 @@ export async function measureLogin({ name, hidden, print, open = openLine, sleep
   const login = async () => {
     const state = randomUUID();
     logins++;
+    // 네이버는 우리 화면으로 바로 돌아와서, 그 화면의 자바스크립트가 주소의 코드를 곧바로 지운다.
+    if (name === "naver" && logins === 1) say(`\n먼저 같은 창에서 아래 주소를 열고 5초 뒤에도 ?code= 가 남는지 보세요. 지워지면 ${HOST} 의 자바스크립트를 끄고 다시 여세요:\n${back}?code=dummy&state=dummy`);
     say(`\n[로그인 ${logins}] 개인정보 보호 창에서 여세요:\n${authorizeUrl(env, back, name, state)}`);
+    let miss = "";
     for (let i = 0; i < 3; i++) {
       let u = null;
-      try { u = new URL(keep(await hidden("돌아온 주소를 붙이고 Enter(안 보입니다): "))); } catch (e) { if (e instanceof Stop) throw e; }
+      const raw = await hidden("돌아온 주소를 붙이고 Enter(안 보입니다): ");
+      if (![APP, APP + "/", HOST, HOST + "/"].includes(raw)) keep(raw);   // 코드가 지워진 우리 주소는 비밀이 아니다 — 외우면 다음 로그인 주소가 막힌다
+      try { u = new URL(raw); } catch { /* 아래에서 까닭을 말한다 */ }
       if (u && u.origin + u.pathname === back && u.searchParams.get("state") === state) {
         if (u.searchParams.get("code")) return { state, code: keep(u.searchParams.get("code")) };
         throw new Stop("로그인 회사가 코드 없이 돌려보냈다: " + word(u.searchParams.get("error")));
       }
-      say("이번 로그인의 주소가 아니에요. 다시 붙여 주세요.");
+      // 까닭은 정해 둔 글로만 말한다 — 붙인 글자는 한 자도 되돌려 찍지 않는다.
+      miss = !u ? "주소 모양이 아니다"
+        : u.origin + u.pathname !== back ? (u.pathname.endsWith("/authorize") ? "로그인하기 전의 주소다" : "돌아올 자리의 주소가 아니다")
+        : u.search === "" ? `주소 뒤쪽이 지워졌다 — ${HOST} 의 자바스크립트를 끄고 위의 로그인 주소를 다시 연다`
+        : u.searchParams.has("state") ? "다른 로그인의 주소다" : "로그인 표식이 없는 주소다";
+      say(`이번 로그인의 주소가 아니에요(${miss}). 다시 붙여 주세요.`);
     }
-    throw new Stop("돌아온 주소를 읽지 못했다");
+    throw new Stop(`돌아온 주소를 읽지 못했다(${miss})`);
   };
   const submit = async ({ code, state }, n) => {
     const rs = await send(codeRequest(env, back, name, code, state), n);
@@ -219,6 +236,7 @@ export async function measureLogin({ name, hidden, print, open = openLine, sleep
   try {
     env[KEY + "_ID"] = await hidden("앱 아이디(REST API 키 · Client ID): ");
     env[KEY + "_SECRET"] = keep(await hidden("비밀값(Client Secret): "));
+    await apart(hidden, env[KEY + "_ID"], env[KEY + "_SECRET"]);
     if (cutOnly) rule.unlink = NAVER_CUT[1];
     else if (name === "naver") {
       say("네이버 개발자 안내의 「연동 해제(토큰 삭제)」 를 보고 고르세요.\n  1 = 주소 끝이 /oauth2.0/token 이고 grant_type=delete\n  2 = 주소 끝이 /oauth2.0/revoke\n  0 = 둘 다 아니거나 모르겠다(연결 끊기를 안 잰다)");
@@ -274,6 +292,7 @@ export async function measureTurnstile({ hidden, print, open = openLine, sleep }
     siteKey = await hidden("위젯의 사이트 키: ");
     if (!/^[\w-]{10,64}$/.test(siteKey)) throw new Stop("사이트 키 모양이 아니다");
     secret = keep(await hidden("위젯의 비밀 키: "));
+    await apart(hidden, siteKey, secret);
     await round("④", async (row) => {
       const t = await ticket(TURNSTILE_ACTION), [a] = await verify(t);
       row.first = a.verdict; row.ms = [a.ms];
