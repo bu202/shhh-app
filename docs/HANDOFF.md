@@ -1008,7 +1008,7 @@ npx wrangler pages deploy dist --project-name shhh-app --branch main   # --commi
 `--commit-dirty=true` 로 프로덕션 배포. `CLAUDE.local.md` 를 커밋하기.
 
 **제품 규칙**: 실제 한국수어만 보여준다. 미검증 데이터는 미검증이라 표시한다.
-AI 는 후보를 좁힐 뿐 **최종 수어 판정을 하지 않는다**. 문장 번역기라고 주장하지 않는다.
+AI 는 후보를 좁힐 뿐 **최종 수어 판정을 하지 않는다**. 수어 검수자가 확인한 문장만 한국수어 문장이라고 부른다(`CLAUDE.md` §3 의 3).
 
 **작업 순서**: `git status --short` → 실제 코드 읽기 → 현재 동작 재현/측정 → (설계면 대안 2개+권고)
 → **회귀 테스트 먼저** → 코드 수정 → `npm test` → `git diff --check` → 문서의 수치·URL 갱신.
