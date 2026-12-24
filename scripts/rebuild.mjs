@@ -5,7 +5,8 @@
 // 다른 자물쇠 세대와 대조해야 해서 파일에 값을 박을 수 없다. 그래서 도면과 일지가 이 도구 안에 있다.
 //
 // ⛔ **두 값이 기록되기 전에는 시작하지 않는다**(설계서 §9-2 ㄱ · §13 뒤 단계 표): 공사 자물쇠 만료와
-//    원격 장부의 「세대가 틀린 묶음은 통째로 되돌려진다」 증명. 둘 다 아래 상수이고 지금 비어 있다.
+//    원격 장부의 「세대가 틀린 묶음은 통째로 되돌려진다」 증명. 둘 다 아래 상수이고 2026-12-24 에 정했다
+//    (회의 41 · 사용자 결정). ⚠️ 채워졌다고 운영에서 돌려도 된다는 뜻이 아니다 — 승인은 그때마다 따로 받는다.
 // 시작 조건은 전부 자물쇠 잡기 **전에** 본다 — 조건이 안 되면 실제 장부에 공사 자물쇠가 생기지 않는다.
 // 남은 공사 자물쇠는 만료 경보만 울리고 **사람이 넘겨받는다**(`runTakeover` · 계획서 §12 · 4-0e).
 import { randomBytes } from "node:crypto";
@@ -15,12 +16,15 @@ import { acquireBarrier, releaseBarrier, barrierIsMine, markDrained, takeoverBar
 import { readConfig, makeCliEnv, realRunner, verifyBackup, nodeOk, MIN_NODE } from "./backup.mjs";
 
 export const REBUILD_NAME = "0010_signup_marks_rebuild";
-// 공사 자물쇠 만료 — 연습용 장부에서 시간은 쟀지만(계획서 근거 M96) **값은 아직 안 정했다.** 따로 승인받는
-// 커밋에서만 채운다. 사본 값을 빌리지 않는다.
-export const REBUILD_BARRIER_TTL_MS = null;
-// 원격 장부에서 「세대가 틀린 묶음은 통째로 되돌려진다」를 증명했나. 연습용 장부에서는 됐다
-// (계획서 근거 M91). 이 값은 **따로 승인받는 커밋**에서만 바꾼다(`docs/OPS_RUNBOOK.md` §19-3).
-export const REMOTE_ROLLBACK_PROVEN = false;
+// 공사 자물쇠 만료 10분 — 연습용 장부에서 도구 전체가 59.9초 걸렸고(계획서 근거 M96) 그 열 배쯤으로 **고른** 값이다.
+// 자물쇠를 잡은 때가 아니라 **도구를 켠 때**부터 센다(풀어 보기까지 든다). ⚠️ 지나도 공사는 멈추지 않는다 — 경보가
+// 울리고 그때부터 사람이 넘겨받을 수 있을 뿐이다. 장애가 이 안에 끝난다는 뜻도 아니다. 사본 값을 빌리지 않는다.
+export const REBUILD_BARRIER_TTL_MS = 600_000;
+// 원격 장부에서 「세대가 틀린 묶음은 통째로 되돌려진다」를 쟀다 — 연습용 장부에서다(계획서 근거 M91).
+// 말하는 것은 그것뿐이다. 답을 잃은 묶음이 늦게 닿는 것은 이 값이 아니라 아래 ③ 의 막기가 맡는다.
+export const REMOTE_ROLLBACK_PROVEN = true;
+// 시간을 잰 표의 줄 수(M96). 이보다 큰 표는 재지 않았으므로 하지 않는다 — 더 큰 표로 다시 재고 올린다.
+export const REBUILD_MAX_ROWS = 3050;
 
 // 조건이 거짓이면 **SQL 오류**가 나는 확인문. 조건이 안 맞는 고치기는 0행일 뿐 오류가 아니므로,
 // 거짓일 때 JSON 이 아닌 글자를 해석하게 해 묶음 전체를 되돌린다(새 트리거를 만들지 않는다).
@@ -186,7 +190,8 @@ export async function runRebuild({
   const g = got.generation;
   const mine = { owner, generation: g };
 
-  // ⑤ 바꿔 달았든 못 달았든 **반드시 푼다**. 풀기가 던져도 결과로 바꾼다.
+  // ⑤ 바꿔 달았든 못 달았든 **반드시 푼다**. 풀기가 던져도 결과로 바꾼다. 안 거치는 것은 둘뿐이다 — 자물쇠를
+  // 이미 잃었을 때 · 답을 잃은 묶음을 막은 것을 확인하지 못했을 때(아래 ③).
   const finish = async (out) => {
     const r = await Promise.resolve().then(() => releaseBarrier(e, { ...mine, now: Date.now() }))
       .catch(() => ({ ok: false, code: "ledger_error" }));
@@ -200,6 +205,12 @@ export async function runRebuild({
       if (!d.drained) return await finish(fail("drain", "not_drained"));
     }
     if (bg >= g) return await finish(fail("backup", "backup_stale"));
+
+    // 줄 수 — **비운 뒤에** 센다. 자물쇠 앞에서 세면 세고 나서 잡기까지 손님이 늘릴 수 있다(회의 41).
+    let rows;
+    try { rows = Number((await e.DB.prepare("SELECT count(*) AS n FROM consumed_signup_states").first()).n); }
+    catch { return await finish(fail("size", "ledger_error")); }
+    if (!(rows <= REBUILD_MAX_ROWS)) return await finish(fail("size", "too_many_rows", { rows }));
 
     // 맞추기 **앞**에도 내 자물쇠인지 본다(구현 검토 1). 맞추기는 내 세대까지만 올리므로 넘겨받은 쪽의
     // 세대를 넘지는 못하지만, 잃은 자물쇠로는 본관에 아무것도 쓰지 않는다.
@@ -221,7 +232,22 @@ export async function runRebuild({
     try { await e.DB.batch(rebuildSql({ generation: g, now }).map((s) => e.DB.prepare(s.sql).bind(...s.args))); }
     catch { batchErr = true; }
     if (batchErr) {
-      // 답을 잃었을 수 있다 — 일지와 모양으로 정말 안 됐는지 본다.
+      // 답을 잃었을 수 있고, 그 묶음이 **아직 안 닿았을 수도** 있다. 이대로 풀면 늦게 닿은 묶음이 손님이 있는
+      // 채로 표를 바꾼다(회의 41 · 재현). 그래서 **먼저** 본관 공사 세대를 하나 올려 그 묶음을 첫 문장에서 막고,
+      // 막힌 것을 확인한 **뒤에** 됐는지 본다 — 거꾸로면 보고 나서 막기까지 닿을 수 있다. 다음 자물쇠의 세대가
+      // g+1 이상이라 다시 돌리기도 넘겨받기도 막지 않는다. 못 막으면 풀지 않는다 — 사람의 넘겨받기가 막고 푼다.
+      const seal = () => e.DB.prepare("UPDATE migration_fence SET generation = ? WHERE id = 1 AND generation < ?")
+        .bind(g + 1, g + 1).run();
+      let sealed = null;
+      try {
+        await seal().catch(seal);
+        sealed = await e.DB.prepare("SELECT generation FROM migration_fence WHERE id = 1").first();
+      } catch { /* 아래에서 못 막은 것으로 읽는다 */ }
+      if (!(sealed && Number(sealed.generation) > g)) {
+        log("옛 묶음을 못 막았다 — 자물쇠를 풀지 않는다. 만료 뒤 takeover 로 넘겨받는다");
+        return fail("seal", "unknown", { generation: g, released: false });
+      }
+      // 일지와 모양으로 정말 안 됐는지 본다.
       let after;
       try { after = await rebuildState(e); } catch { return await finish(fail("rebuild", "unknown")); }
       if (after.state === "done" && after.histGen === g) return await finish({ ok: true, step: "rebuilt", code: null, rebuilt: true });
@@ -232,6 +258,22 @@ export async function runRebuild({
   } catch {
     return await finish(fail("rebuild", "unexpected"));
   }
+}
+
+// 지금 어떤가 — **읽기만 한다.** 절차서가 판정법을 손으로 베끼지 않게 도구의 판정을 그대로 보여 준다(검토 42-3).
+// 두 장부를 한 번에 못 읽으므로 자물쇠를 **앞뒤로** 읽는다: 종류와 세대가 같아야 한 시점의 답이다(세대는 잡을 때마다
+// 오른다). 그 사이 바뀌었으면 답하지 않고 `moving` — 다시 치면 된다.
+export async function runStatus({ env = process.env, run = realRunner } = {}) {
+  const { cfg, miss } = readConfig(env);
+  if (miss.length) return fail("config", "config", { missing: miss });
+  const e = makeCliEnv({ cfg, run });
+  try {
+    const lock = () => e.LEDGER.prepare("SELECT barrier_kind, barrier_generation FROM maintenance WHERE id = 1").first();
+    const m = await lock(), { state } = await rebuildState(e), m2 = await lock();
+    if (!m || !m2) return fail("status", "ledger_error");
+    if (m.barrier_kind !== m2.barrier_kind || m.barrier_generation !== m2.barrier_generation) return fail("status", "moving");
+    return { ok: true, step: "status", code: null, barrier: m.barrier_kind ?? null, state };
+  } catch { return fail("status", "ledger_error"); }
 }
 
 // ── 사람의 넘겨받기(계획서 §12 · 결정7-가 · 결정8-가 · 규칙 [R-MIG-1] · 경계 B-36 · 검사 132) ──────────────
@@ -293,6 +335,11 @@ export async function runTakeover({
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   if (!nodeOk()) { console.error(`[rebuild] Node ${MIN_NODE} 이상이 필요합니다.`); process.exit(3); }
   const log = (m) => console.log("[rebuild]", m);
+  if (process.argv[2] === "status") {
+    const r = await runStatus();
+    console.log(JSON.stringify(r));
+    process.exit(r.ok ? 0 : 1);
+  }
   if (process.argv[2] === "takeover") {
     // 이름표를 **먼저** 보여 준다 — 끊기면 이 이름표로 `--resume` 한다(결정7-가).
     const at = process.argv.indexOf("--resume");

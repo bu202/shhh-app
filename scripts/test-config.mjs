@@ -358,7 +358,7 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
   // 사본 도구는 스스로 셔터를 내린다 — 열린 상태에서만 시작한다. 적힌 차례가 내리기 → 비우기 → 연습 → 올리기 → 진짜 사본이어야 한다.
   const seq = ["ops.mjs close", "ops.mjs drain", "backup.mjs backup --dry-run", "ops.mjs open", "backup.mjs backup  "].map((c) => s19.indexOf("\nnode scripts/" + c));
   assert.ok(seq.every((x, i) => x > (i ? seq[i - 1] : 0)), t("절차서 §19-6 의 사본 차례가 도구와 어긋났다: " + seq));
-  for (const name of ["REMOTE_ROLLBACK_PROVEN", "REBUILD_BARRIER_TTL_MS"]) assert.ok(s19.includes(name) && R("scripts/rebuild.mjs").includes("export const " + name), t(`재야 할 값 ${name} 의 이름이 어긋났다`));
+  for (const name of ["REMOTE_ROLLBACK_PROVEN", "REBUILD_BARRIER_TTL_MS", "REBUILD_MAX_ROWS"]) assert.ok(s19.includes(name) && R("scripts/rebuild.mjs").includes("export const " + name), t(`재야 할 값 ${name} 의 이름이 어긋났다`));
 
   // 최상위에 `LEDGER` 를 붙이려면 미리보기가 **다른** 장부 둘을 먼저 가져야 한다.
   const split = (cfg) => {
