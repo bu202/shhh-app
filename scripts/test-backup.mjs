@@ -93,7 +93,7 @@ const isR2 = (c) => String(c).split(" ")[2] === "r2";
 
 function fakeRun({ fail = {}, emptyMain = false, missingTable = null, noFile = false,
                    quiet = {}, objects = null, r2Down = false, tamperOnGet = false,
-                   breakEncrypt = false, putMap = null } = {}) {
+                   breakEncrypt = false, putMap = null, bucketGone = false } = {}) {
   const calls = [];
   const store = objects;                       // null 이면 「이번 실행에서 올린 것만 있다」
   const put = putMap || new Map();
@@ -136,6 +136,12 @@ function fakeRun({ fail = {}, emptyMain = false, missingTable = null, noFile = f
           await unlink(path.join(path.dirname(out), "main.sql")).catch(() => {});
         return { code: 0, out: "", err: "" };
       }
+      // 실제 도구의 답을 그대로 흉내 낸다(2026-12-24 실측): 보관함이 없어도 `object get` 은 「그 키가 없다」고
+      // 하고, 10006 은 `bucket info` 만 말한다.
+      if (args[1] === "r2" && args[2] === "bucket")
+        return bucketGone || r2Down ? { code: 1, out: "", err: "The specified bucket does not exist. [code: 10006]" }
+          : { code: 0, out: "", err: "" };
+      if (bucketGone && kind === "get") return { code: 1, out: "", err: "The specified key does not exist." };
       const key = String(args[4] || "").split("/").slice(1).join("/");
       if (kind === "delete") {
         if (fail.r2delete || r2Down) return { code: 1, out: "", err: "network unreachable" };
@@ -188,6 +194,15 @@ const ENV = { BACKUP_BARRIER_TTL_MS: "3600000", BACKUP_MAIN_DB: "shhh-db", BACKU
     assert.equal(r.code, "config", t(`B1: ${drop} 부재를 config 실패로 안 본다`));
     assert.equal(f.calls.length, 0, t(`B1: ${drop} 이 없는데 외부 명령을 ${f.calls.length}번 실행했다`));
   }
+  // 연습용과 운영용 이름이 섞이면 시작하지 않는다 — 운영 장부에 연습용 보관함을 짝지으면 살아 있는 사본이 전부 「없다」가 된다.
+  for (const k of ["BACKUP_MAIN_DB", "BACKUP_LEDGER_DB", "BACKUP_R2_BUCKET"]) {
+    const env = { ...ENV, [k]: ENV[k] + "-staging" };
+    const f = fakeRun({ objects: {} });
+    const r = await reconcile({ env, run: f.run, inventory: fakeInv({ list: [] }) });
+    assert.deepEqual([r.ok, r.code, f.calls.length], [false, "config", 0], t(`B1: ★ ${k} 만 연습용인데 시작했다`));
+  }
+  assert.equal(readConfig({ ...ENV, BACKUP_MAIN_DB: "a-staging", BACKUP_LEDGER_DB: "b-staging", BACKUP_R2_BUCKET: "c-staging" }).miss.length, 0,
+    t("B1: 셋 다 연습용인데 막았다"));
   // 키 파일이 가리키는 파일이 없을 때 · 길이가 32바이트가 아닐 때도 같다.
   const short = path.join(tmp, "short"); await writeFile(short, Buffer.alloc(8).toString("base64"));
   for (const kf of [path.join(tmp, "없는파일"), short]) {
@@ -880,6 +895,13 @@ for (const failOn of ["insert", "uploading", "uploaded", "ready"]) {
     assert.equal(r.ok, false, t("B20: 모르는 채로 끝났는데 성공이라 한다"));
     assert.equal(r.unknown, 1, t("B20: 모르는 건수를 안 센다"));
   }
+  // 보관함 이름이 틀린 경우 — 실제 도구는 「그 키가 없다」고 답한다. 보관함이 있는지 따로 물어야 갈린다.
+  const f = fakeRun({ bucketGone: true });
+  const inv = fakeInv({ list: rows });
+  const r = await reconcile({ env: ENV, run: f.run, inventory: inv, now });
+  assert.equal(inv.rows.get(A).status, "ready", t("B20: ★ 보관함 이름이 틀렸는데 백업 행을 닫았다"));
+  assert.ok(!inv.rows.get(A).deleted_at, t("B20: ★ 보관함 이름이 틀렸는데 deleted_at 을 적었다"));
+  assert.deepEqual([r.ok, r.unknown, r.closed], [false, 1, 0], t("B20: 틀린 보관함을 「모른다」로 세지 않는다"));
 }
 
 // ══ B21. **export 도중에 정지가 풀리면 올리지 않는다** (독립 검토 #3) ══════

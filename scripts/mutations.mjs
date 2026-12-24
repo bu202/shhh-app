@@ -1133,8 +1133,8 @@ export const MUTATIONS = [
     id: "M100", file: "scripts/backup.mjs", suite: "test-backup",
     what: "R2 조회 실패를 「없다」로 읽는다",
     invariant: "조회 실패는 부재의 증거가 아니다 — 그렇게 읽으면 근거 없이 삭제 표식이 지워진다",
-    find: '  return "unknown";',
-    replace: '  return "absent";',
+    find: '+ String(r.out || ""))) return "unknown";',
+    replace: '+ String(r.out || ""))) return "absent";',
   },
   {
     id: "M101", file: "scripts/backup.mjs", suite: "test-backup",
@@ -4259,8 +4259,8 @@ export const MUTATIONS = [
     id: "M509", file: "scripts/ops.mjs", suite: "test-ops-race", kind: "동작",
     what: "장부 이름이 하나만 있어도 시작한다",
     invariant: "두 장부 이름이 다 있어야 원격을 부른다",
-    find: "if (!cfg.mainDb || !cfg.ledgerDb)",
-    replace: "if (!cfg.mainDb && !cfg.ledgerDb)",
+    find: "if (!cfg.mainDb || !cfg.ledgerDb ||",
+    replace: "if ((!cfg.mainDb && !cfg.ledgerDb) ||",
   },
   {
     id: "M510", file: "scripts/ops.mjs", suite: "test-ops-race", kind: "동작",
@@ -4464,5 +4464,26 @@ export const MUTATIONS = [
     invariant: "믿을 수 없는 답은 재지 못한 회차다",
     find: "if (rs.some((r) => r.status !== 200)) throw",
     replace: "if (rs.some((r) => r.j.success === true && r.status !== 200)) throw",
+  },
+  {
+    id: "M539", file: "scripts/backup.mjs", suite: "test-backup", kind: "동작",
+    what: "보관함이 있는지 묻지 않고 「그 키가 없다」를 그대로 믿는다",
+    invariant: "보관함 이름이 틀린 것은 부재의 증거가 아니다 — 살아 있는 사본의 행이 닫힌다",
+    find: 'return b.code === 0 ? "absent" : "unknown";',
+    replace: 'return "absent";',
+  },
+  {
+    id: "M540", file: "scripts/backup.mjs", suite: "test-backup", kind: "동작",
+    what: "운영 장부에 연습용 보관함을 짝지어도 시작한다",
+    invariant: "연습용과 운영용 이름이 섞이면 아무 명령도 보내지 않는다",
+    find: "if (!miss.length && !sameSite(cfg.mainDb, cfg.ledgerDb, cfg.bucket))",
+    replace: "if (!miss.length && !sameSite(cfg.mainDb, cfg.ledgerDb))",
+  },
+  {
+    id: "M541", file: "scripts/ops.mjs", suite: "test-ops-race", kind: "동작",
+    what: "스위치가 운영 본관과 연습용 별관을 함께 받는다",
+    invariant: "연습용과 운영용 이름이 섞이면 아무 명령도 보내지 않는다",
+    find: "if (!cfg.mainDb || !cfg.ledgerDb || !sameSite(cfg.mainDb, cfg.ledgerDb)) return",
+    replace: "if (!cfg.mainDb || !cfg.ledgerDb) return",
   },
 ];

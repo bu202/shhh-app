@@ -104,6 +104,7 @@ function mkRun(LEDGER, put, { onExport, r2Down = false, quiet = {} } = {}) {
                       dump(args[3].includes("ledger") ? "ledger" : "main"));
       return { code: 0, out: "", err: "" };
     }
+    if (args[1] === "r2" && args[2] === "bucket") return { code: r2Down ? 1 : 0, out: "", err: "" };
     const key = String(args[4] || "").split("/").slice(1).join("/");
     if (kind === "put") {
       put.set(key, await readFile(args[args.indexOf("--file") + 1]));
@@ -1192,6 +1193,7 @@ const statuses = (LEDGER) =>
   for (const [label, cmd, o, prep, code] of [
     ["승인 덮개 없음", "close", { approved: false }, "", "approval"],
     ["장부 이름 없음", "close", { env: { BACKUP_MAIN_DB: "shhh-db" } }, "", "config"],
+    ["연습용과 운영용이 섞임", "close", { env: { BACKUP_MAIN_DB: "shhh-db", BACKUP_LEDGER_DB: "shhh-ledger-staging" } }, "", "config"],
     ["모르는 명령", "restore", {}, "", "usage"],
     ["임차증 해제는 없다", "leases", {}, "", "usage"],
     ["복원 준비에서 열기", "open", {}, "UPDATE maintenance SET mode = 'restore_closed'", "wrong_mode"],

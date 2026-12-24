@@ -15,7 +15,8 @@ import { acquireBarrier, releaseBarrier, barrierIsMine, markDrained, takeoverBar
 import { readConfig, makeCliEnv, realRunner, verifyBackup, nodeOk, MIN_NODE } from "./backup.mjs";
 
 export const REBUILD_NAME = "0010_signup_marks_rebuild";
-// 공사 자물쇠 만료 — **아직 안 쟀다.** 운영 크기의 표로 실제 다시 짜기를 재서 정한다. 사본 값을 빌리지 않는다.
+// 공사 자물쇠 만료 — 연습용 장부에서 시간은 쟀지만(계획서 근거 M96) **값은 아직 안 정했다.** 따로 승인받는
+// 커밋에서만 채운다. 사본 값을 빌리지 않는다.
 export const REBUILD_BARRIER_TTL_MS = null;
 // 원격 장부에서 「세대가 틀린 묶음은 통째로 되돌려진다」를 증명했나. 연습용 장부에서는 됐다
 // (계획서 근거 M91). 이 값은 **따로 승인받는 커밋**에서만 바꾼다(`docs/OPS_RUNBOOK.md` §19-3).

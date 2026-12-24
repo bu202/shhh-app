@@ -6,7 +6,8 @@
 //
 // 「자동」의 뜻(사용자 결정 2026-08-26):
 //   ⭕ migration 실행 **직전에 한 명령으로** 백업·검증까지 끝난다
-//   ⭕ 백업이 성공하지 않으면 migration 이 **실행되지 않는다**(`gate` 가 0이 아닌 코드로 끝난다)
+//   ⭕ 백업이 성공하지 않으면 migration 으로 넘어가지 않는다 — 표 다시 짜기 도구는 사본을 스스로 확인하고, 파일로 올리는
+//      공사는 사람이 `docs/OPS_RUNBOOK.md` §19-7 의 확인 명령을 본다. (`gate` 는 결정5-가 뒤로 쓰지 않는다 · 근거 M97)
 //   ⛔ 매일 도는 정기 백업이 **아니다**
 //   ⛔ 백업 성공이 migration 을 **자동 실행하지 않는다** — 승인은 사람이 따로 한다
 //   ⛔ **자동 복원 경로를 만들지 않는다.** 이 파일에 restore 는 없고, 앞으로도 넣지 않는다
@@ -155,8 +156,11 @@ export const realRunner = (cmd, args, { input } = {}) => new Promise((res) => {
 const sha256File = async (f) => createHash("sha256").update(await readFile(f)).digest("hex");
 
 // ── 설정 ─────────────────────────────────────────────────────────────────
-// ⛔ **원격 설정이 없으면 아무것도 하지 않는다.** 지금 이 저장소가 그 상태다 —
-//    R2 버킷도 키 파일도 없다. 「없으면 건너뛴다」로 두면 백업 없이 migration 이 돈다.
+// ⛔ **원격 설정이 없으면 아무것도 하지 않는다.** 운영 쪽은 지금 그 상태다 —
+//    운영용 R2 버킷도 키 파일도 없다(연습용만 2026-12-24 에 생겼다). 「없으면 건너뛴다」로 두면 백업 없이 migration 이 돈다.
+// 이름이 전부 연습용(`-staging`)이거나 전부 운영용이어야 한다. 섞이면 — 운영 장부에 연습용 보관함 — 살아 있는
+// 사본이 전부 「없다」로 읽혀 행이 닫힌다. 다른 계정으로 로그인한 경우는 장부부터 못 읽어 `unreadable` 로 끝난다.
+export const sameSite = (...names) => new Set(names.map((n) => /-staging$/.test(String(n)))).size === 1;
 export function readConfig(env = process.env) {
   const miss = [];
   const need = (k) => { const v = env[k]; if (!v) miss.push(k); return v; };
@@ -169,6 +173,7 @@ export function readConfig(env = process.env) {
     //    같은 버킷에 두면 버킷 하나가 새는 순간 암호화가 아무 일도 안 한 것이 된다.
     keyFile: need("BACKUP_KEY_FILE"),
   };
+  if (!miss.length && !sameSite(cfg.mainDb, cfg.ledgerDb, cfg.bucket)) miss.push("연습용과 운영용 이름이 섞였다");
   return { cfg, miss };
 }
 
@@ -219,6 +224,9 @@ export async function quiescence({ cfg, run, mine = null }) {
 //    「버킷이 없다」(10006) · 자격증명이 다른 계정을 가리키는 경우 · 일반 404 까지 **부재의
 //    증거**가 되어, 설정 오타 하나로 살아 있는 백업 행이 전부 닫히고 **삭제 표식이 근거 없이
 //    지워진다.** 그 셋은 전부 「모른다」여야 한다.
+// ⚠️ **글자만으로는 못 가른다**(2026-12-24 실측 [M95]) — `wrangler r2 object get` 은 보관함이 없을 때도
+//    「그 키가 없다」고 답한다. 그래서 「없다」고 말하기 전에 보관함이 있는지 따로 묻는다. 그것도 못
+//    확인하면 「모른다」다. 실제로 있는 **엉뚱한** 보관함은 `readConfig` 의 `sameSite` 가 연습용 · 운영용 섞임까지만 막는다.
 const ABSENT_RE = /\b10007\b|no such key|specified key does not exist/i;
 // 부재 판정 규칙. **테스트가 직접 잰다** — 넓어지는 순간 부재가 아닌 것이 부재가 된다.
 export const absentEvidence = (text) => ABSENT_RE.test(String(text || ""));
@@ -226,8 +234,9 @@ export async function probeObject(run, cfg, key, dest) {
   const r = await run("npx", ["wrangler", "r2", "object", "get",
                               `${cfg.bucket}/${key}`, "--file", dest, "--remote"]);
   if (r.code === 0) return "present";
-  if (ABSENT_RE.test(String(r.err || "") + String(r.out || ""))) return "absent";
-  return "unknown";
+  if (!absentEvidence(String(r.err || "") + String(r.out || ""))) return "unknown";
+  const b = await run("npx", ["wrangler", "r2", "bucket", "info", cfg.bucket]);
+  return b.code === 0 ? "absent" : "unknown";
 }
 
 // ── 암호화 키 ────────────────────────────────────────────────────────────
@@ -406,8 +415,8 @@ const froms = backupFroms;
 // 4-0b 의 자물쇠 함수를 **그대로** 부르려고 `env.LEDGER` · `env.DB` 모양을 만든다. 값은 자리표
 // `?` · `?N` 에 **글자로** 끼운다 — 정수는 숫자로, 문자열은 작은따옴표를 두 번 써서, 그 밖은 던진다.
 // ⚠️ **묶음은 문장을 `;` 로 이어 명령 한 번으로 보낸다.** 그것이 원격에서 「다 되거나 다 안 된다」인지는
-//    연습용 장부에서 짧은 묶음과 표 다시 짜기 묶음으로만 쟀다(근거 M91). **이 도구의 자물쇠 묶음은 아직 안 쟀다** —
-//    연습용 장부에서 재기 전에는 운영 장부에서 자물쇠 사본을 돌리지 않는다.
+//    연습용 장부에서 짧은 묶음 · 표 다시 짜기 묶음(근거 M91) · 이 도구의 자물쇠 묶음 둘(근거 M93)로 쟀다. 연결이
+//    끊긴 때는 안 쟀다. 운영 장부에서 돌리는 것은 따로 승인받는다.
 export function sqlLiteral(v) {
   if (v === null) return "NULL";
   if (typeof v === "number" && Number.isSafeInteger(v)) return String(v);
@@ -693,7 +702,7 @@ export async function runBackup({
 // 규칙 셋만 지킨다:
 //   ① **실제 부재를 확인했을 때만** 닫는다(`deleted`·`aborted`). 만료 예정 시각은 근거가 아니다
 //   ② **모르면 아무것도 안 한다.** 조회 실패는 「없다」가 아니다 — 0이 아닌 코드로 끝난다
-//   ③ **복원하지 않는다.** 이 함수가 내는 R2 명령은 `get` 하나다
+//   ③ **복원하지 않는다.** 이 함수가 내는 R2 명령은 `get` · 보관함 확인 · 버림 객체 `delete` 뿐이다
 //
 // ⛔ 되돌리는 명령을 여기 넣지 않는다. `scripts/test-backup.mjs` B18 이 그것을 잰다.
 export async function reconcile({ env = process.env, now = Date.now(), run = realRunner,
@@ -949,7 +958,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     console.log("  reconcile inventory 와 R2 의 실제를 맞춘다. 부재를 확인한 행만 닫는다.");
     console.log("          모르는 행·만료 초과·해시 불일치가 있으면 0이 아닌 코드로 끝난다.");
     console.log("  verify  그 백업을 실제로 받아 풀고 임시 SQLite 에 실어 본다. 운영 DB 는 안 만진다.");
-    console.log("  gate    지정한 백업이 지금 세대의 것이고 실제로 복원되는지 본다.");
+    console.log("  gate    지정한 백업이 지금 세대의 것이고 실제로 복원되는지 본다. 자물쇠로 뜬 사본은 늘 거절된다 — 절차서 §18-2.");
     console.log("          ⛔ restore 는 없다. 이 도구는 되돌리지 않는다.");
     process.exit(2);
   }
