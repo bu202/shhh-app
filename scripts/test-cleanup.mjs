@@ -832,6 +832,17 @@ function seed(env, now) {
   }
 }
 
+// ── 관리자 열람 대장 — 2년을 채운 줄만 지운다(C9) ──
+{
+  const env = env0(), now = Date.UTC(2030, 0, 1), day = 86400e3;
+  const put = (id, at) => env.LEDGER._db.exec(
+    `INSERT INTO admin_reads VALUES ('${id}','op','-','203.0.113.9','x','k','r',${at})`);
+  put("old", now - 732 * day); put("two-years", now - 731 * day); put("new", now - 730 * day);
+  await runCleanup(env, now);
+  assert.deepEqual(env.LEDGER._db.prepare("SELECT id FROM admin_reads ORDER BY id").all().map((r) => r.id), ["new", "two-years"],
+    t("2년을 안 채운 열람 기록을 지웠거나 채운 것을 남겼다"));
+}
+
 console.log(`test-cleanup: ${n}개 통과 — confirmed 만 삭제(pending 보존) · 만료 전 소비 표식 보존 · `
   + `안 풀린 lease 보존 · 재실행 안전 · maintenance/restore_closed 즉시 종료 · `
   + `크론도 임차증(주 D1 첫 접근 전 획득 · 도는 중 drained:false · 끝난 뒤에만 0) · `

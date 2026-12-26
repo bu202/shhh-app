@@ -4,8 +4,7 @@
 -- ⛔ 회원 표 밖(이 삭제 표식 장부)에 둔다 — 회원을 지우면 함께 사라지는 자리에 두면 지워진 뒤에
 --    「누가 봤었나」를 물을 수 없다. 그래서 무엇도 참조하지 않는다.
 -- ⛔ subject_ref 는 열람 때부터 되돌릴 수 없는 값이다 — 탈퇴는 이 칸을 안 바꾼다.
--- ⚠️ access_from 을 원문으로 둘지 요약으로 둘지는 설계서가 아직 안 정했다 — 글자 칸 하나라 어느 쪽이든
---    같은 모양이고, 값을 넣는 코드(묶음 6) 전에 정한다.
+-- access_from 은 접속 주소 원문이다(2026-12-26 사용자 결정). 적는 코드는 worker/admin/record.js 하나다.
 -- ⚠️ 재실행 가능해야 한다(IF NOT EXISTS).
 CREATE TABLE IF NOT EXISTS admin_reads (
   id          TEXT PRIMARY KEY,

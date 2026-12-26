@@ -29,6 +29,7 @@ const PERIOD = 3600e3;
 
 // 맡아 둔 제공자 열쇠를 마지막 방문 뒤 얼마나 두나(`PWA3-16d` · 규칙 [R-PROV-2]).
 export const PROVIDER_KEY_KEEP = 30 * 86400e3;
+export const ADMIN_READS_KEEP = 731 * 86400e3;
 // 정리 대상 — 아래 목록이 원본이다. **`deletions` 를 지우는 문장은 C2 하나뿐이고, 그 WHERE 에는 반드시
 // `confirmed_at IS NOT NULL` 과 **백업 inventory 조건**이 들어간다.** 없으면 「삭제는 됐는데
 // 확정 기록만 실패한」 표식이 사라지거나, 아직 살아 있는 백업으로 되살아난 사람을 다시 지울
@@ -79,6 +80,11 @@ const JOBS = [
    `DELETE FROM deletion_jobs WHERE job_id IN
       (SELECT job_id FROM deletion_jobs WHERE state = 'done' AND done_at < ? LIMIT ${LIMIT})`,
    (env, now) => [now - CONFIRMED_RETENTION]],
+  // C9 — 관리자 열람 대장. 2년을 채운 줄만 지운다(사용자 결정 ㉨). 윤년이 끼어도 2년보다 먼저 지우지 않는다.
+  ["admin_reads", "LEDGER",
+   `DELETE FROM admin_reads WHERE id IN
+      (SELECT id FROM admin_reads WHERE read_at < ? LIMIT ${LIMIT})`,
+   (env, now) => [now - ADMIN_READS_KEEP]],
   // C8 — 마지막 방문이 30일을 **넘긴** 회원의 제공자 열쇠([R-PROV-2] ②). 꼭 30일인 순간은 아직 아니다.
   //      행은 지우지 않는다 — 열쇠 · 판 번호 · 날짜 셋을 한 문장으로 비우고 세션과 계정은 그대로 둔다.
   // ponytail: last_login_at 에 인덱스가 없어 users 를 훑는다 — 회원이 수만을 넘으면 부분 인덱스를 더한다.

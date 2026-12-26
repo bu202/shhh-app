@@ -14,7 +14,7 @@
 export const TOMBSTONE_KEY_VERSION = 1;
 
 const ENC = new TextEncoder();
-const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+export const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
   .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
@@ -244,7 +244,7 @@ export const BIRTHDATE_V = "b1";
 // 열쇠 모양 판정은 이 함수 하나다 — 창구의 준비 검사가 **회사를 부르기 전에** 같은 판정을 쓴다.
 // 존재만 보고 길이를 잠글 때 처음 보면, 잘못 넣은 열쇠가 표식 · 회사 호출 뒤에야 500 으로 드러난다.
 // 32바이트 base64url 이 아니면 null — 생년월일 · 쪽지 · 제공자 열쇠가 같은 판정을 쓴다(조각 ③ 에서 하나로 모았다).
-const key32 = (raw) => {
+export const key32 = (raw) => {
   if (typeof raw !== "string" || !raw) return null;
   try { const b = unb64u(raw); return b.length === 32 ? b : null; } catch { return null; }
 };
