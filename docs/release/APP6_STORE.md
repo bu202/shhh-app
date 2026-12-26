@@ -34,7 +34,7 @@
 
 ## 3. 화면 사진
 - **아직 안 찍었다.** 가상 iPhone 에서 production 빌드로 견본을 찍어 비공개 앱 저장소에만 둔다. 사전 그림에 실제 사람의 얼굴이 나오므로 게이트 R1 의 답이 오기 전에는 스토어에 올리지 않는다.
-- Apple: 큰 iPhone 1320×2868(또는 1290×2796 · 1260×2736). iPad 에서도 도는 앱이면 13인치 2064×2752 도 필요하다([규격](https://developer.apple.com/help/app-store-connect/reference/screenshot-specifications/)).
+- Apple: 큰 iPhone 1320×2868(또는 1290×2796 · 1260×2736). 우리 앱은 지금 iPad 도 지원하게 돼 있어(2026-12-26 프로젝트 설정 확인) 13인치 2064×2752 도 필요하다([규격](https://developer.apple.com/help/app-store-connect/reference/screenshot-specifications/)).
 - Google: 전화기 2 ~ 8장, 긴 변이 짧은 변의 2.3배 이하([규격](https://support.google.com/googleplay/android-developer/answer/9866151)). 대표 그림 1024×500 은 아직 없다.
 
 ## 4. 개인정보 신고 초안 — 두 판을 섞지 않는다
