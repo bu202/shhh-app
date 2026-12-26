@@ -1875,6 +1875,16 @@ export function routeFor(method, path) {
 export const pathTemplate = (p) =>
   p.replace(/^\/api/, "").replace(/^\/friends\/(?!code(?:\/|$))[^/]+/, "/friends/:id");
 
+// 요청 하나에 한 줄(구조화 로그). 문 · 답의 묶음 · 걸린 시간뿐이고 누구인지는 싣지 않는다.
+// 모르는 주소는 원문을 찍지 않는다. 답 번호는 429 말고는 묶음(4xx)만 찍는다 — 본인확인 문의 403 이
+// 그대로 나가면 「만 14세 미만이라 막았다」가 기록에 드러난다(결정 ㉦).
+export function requestLine(req, status, ms) {
+  const path = new URL(req.url).pathname.replace(/^\/api/, "").replace(/\/$/, "");
+  const known = routeFor(req.method, path);
+  return JSON.stringify({ ev: "req", door: known ? `${req.method} ${pathTemplate(path)}` : "other",
+    answer: status === 429 ? "429" : `${Math.floor(status / 100)}xx`, ms });
+}
+
 // 임차증을 **따지 않는** 라우트(위 표의 `lease:false`). 그 근거는 셋을 다 만족해야 한다:
 //   ① 주 D1 을 읽지도 쓰지도 않는다(리미터 카운터는 2026-08-20 에 ledger 로 갔다)
 //   ② 복원 중에도 답해야 한다 — 운영자가 상태를 볼 수단이 이것뿐이다

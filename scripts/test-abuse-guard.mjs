@@ -470,6 +470,14 @@ const noLeak = (body, where) => {
   }
 }
 
+// 요청 한 줄(구조화 로그)에서 429 는 다른 4xx 와 갈린다 — 막힌 양을 볼 수 있는 자리가 이것뿐이다.
+{
+  const { requestLine } = await import("../worker/index.js");
+  const req = new Request("https://api.test/api/book");
+  assert.equal(JSON.parse(requestLine(req, 429, 1)).answer, "429", "요청 한 줄에 429 가 안 보인다");
+  assert.equal(JSON.parse(requestLine(req, 404, 1)).answer, "4xx", "요청 한 줄이 답 번호를 그대로 찍었다");
+}
+
 console.log(`test-abuse-guard: ${n}개 통과 — T65 가짜·고장 난 바인딩 fail-closed · `
   + `T66 버킷별 한도의 집행자 · T67 다중 IP 실측과 문서 대조 · T68 모드별 활성화 경로 · `
   + `T69 공개 readiness 남용 · T76 카운터 저장소 고장 fail-closed`);

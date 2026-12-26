@@ -483,6 +483,33 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   assert.deepEqual(rows, [{ scope: "error", outcome: "/book", n: 1 }, { scope: "error", outcome: "/friends/:id/book", n: 1 }], t("E8: 오류를 안 셌거나 회원 번호가 남았다"));
 }
 
+// ══ E9. 요청 하나에 한 줄 — 문 · 답의 묶음 · 걸린 시간만 있고 누구인지는 없다 ═══
+{
+  const { onRequest } = await import("../functions/api/[[path]].js");
+  const env = makeEnv(), A = await mkUser(env, "kakao", "line"), lines = [], log = console.log;
+  const go = async (path, method = "GET") => {
+    lines.length = 0; console.log = (...a) => lines.push(a.join(" "));
+    try {
+      return (await onRequest({ env, request: new Request("https://api.test/api" + path, { method, headers: { Cookie: `shh_s=${A.token}` } }) })).status;
+    } finally { console.log = log; }
+  };
+  const line = () => { const got = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((l) => l && l.ev === "req"); assert.equal(got.length, 1, t("E9: 한 줄이 아니다")); return got[0]; };
+  const st = await go(`/friends/${A.uid}/book?secret=1`);
+  const l = line();
+  assert.deepEqual(Object.keys(l), ["ev", "door", "answer", "ms"], t("E9: 칸이 다르다"));
+  assert.ok(l.door === "GET /friends/:id/book" && l.answer === `${Math.floor(st / 100)}xx` && Number.isInteger(l.ms), t(`E9: 줄이 다르다 ${JSON.stringify(l)}`));
+  assert.ok(!lines.join().includes(A.uid) && !lines.join().includes("secret"), t("E9: 회원 번호나 주소의 값이 남았다"));
+  await go(`/friend/${A.uid}`);
+  assert.ok(line().door === "other" && !lines.join().includes(A.uid), t("E9: 모르는 주소의 원문이 남았다"));
+  // 서버가 던지고 끝나도 한 줄은 남고, 던진 것은 그대로 전해진다.
+  lines.length = 0; console.log = (...a) => lines.push(a.join(" "));
+  try { await assert.rejects(onRequest({ env: null, request: new Request("https://api.test/api/health") }), t("E9: 던져야 할 요청이 안 던졌다")); } finally { console.log = log; }
+  assert.equal(line().answer, "5xx", t("E9: 던진 요청의 줄이 없다"));
+  const { requestLine } = await import("../worker/index.js");
+  const idv = new Request("https://api.test/api/signup/idv", { method: "POST" });
+  assert.equal(requestLine(idv, 403, 1), requestLine(idv, 409, 1), t("E9: 본인확인 문의 거절 까닭이 갈린다"));
+}
+
 console.log(`test-rights: ${n}개 통과 — 내려받기(세션 uid 만 · 남의 subject·단어 0건 · 비밀값 0건 · `
   + `no-store · 입력 uid 자리 없음) · 처리정지(모든 기기 · 데이터 보존 · 멱등 · CSRF) · `
   + `정지 fail-closed(11경로 403 · 로그아웃만 허용) · 재개(1회용 · replay · 만료 · 제공자/subject `
