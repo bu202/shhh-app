@@ -259,6 +259,15 @@ export async function sealBirthdate(env, ymd) {
   return `${BIRTHDATE_V}.${b64u(nonce)}.${b64u(ct)}`;
 }
 
+// 푸는 자리는 관리자 웹의 「생년월일 하나 열기」뿐이다. 열쇠 · 판 · 주소가 하나라도 다르면 던진다.
+export async function openBirthdate(env, sealed) {
+  const bytes = birthdateKeyBytes(env), [v, nonce, ct, extra] = String(sealed).split(".");
+  if (!bytes || v !== BIRTHDATE_V || !ct || extra !== undefined) throw new Error("birthdate cannot be opened");
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["decrypt"]);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64u(nonce),
+    additionalData: ENC.encode(`${BIRTHDATE_V}|birthdate|${env.APP_ORIGIN}`) }, key, unb64u(ct)));
+}
+
 // 만 14세 판정(가입 6 · 서버가 센다). 생년월일은 `YYYYMMDD` 이고 오늘은 **한국 날짜**로 센다.
 // 모양이 틀리거나 없는 날짜면 null — 부르는 쪽은 그것을 깨진 답(`idv_failed`)으로 본다.
 // 생일 당일부터 한 살을 더한다(만 나이).

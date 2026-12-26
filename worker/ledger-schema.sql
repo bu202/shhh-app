@@ -313,3 +313,12 @@ CREATE TABLE IF NOT EXISTS deletion_jobs (
 -- 한 계정에 살아 있는 일감은 하나뿐이다.
 CREATE UNIQUE INDEX IF NOT EXISTS deletion_jobs_live ON deletion_jobs(user_id) WHERE state <> 'done';
 CREATE INDEX IF NOT EXISTS deletion_jobs_owner ON deletion_jobs(state, owner_until);
+
+-- ── 날마다의 횟수 (ledger migration 0010 · 설명은 그 파일에 있다) ─────────────────
+CREATE TABLE IF NOT EXISTS daily_counts (
+  day     TEXT NOT NULL,      -- 한국 날짜 YYYY-MM-DD
+  scope   TEXT NOT NULL,      -- idv · login/<제공자> · signup/<제공자> · error
+  outcome TEXT NOT NULL,      -- 결과 이름
+  n       INTEGER NOT NULL,
+  PRIMARY KEY (day, scope, outcome)
+) WITHOUT ROWID;

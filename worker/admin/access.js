@@ -25,8 +25,13 @@ async function keyFor(team, kid, now, load) {
   return find();
 }
 
-export async function operatorOf(request, env, { now = Date.now(), load = fetchKeys } = {}) {
-  if (!accessConfigured(env)) return null;
+// 조치 화면(`/act/*`)은 문지기에 **따로 세운 규칙**의 증명서만 받고, 그것도 갓 나온 것이어야 한다(설계서 §4-13).
+// 두 규칙의 표시가 같으면 「다시 확인」이 없는 것이므로 닫는다.
+export const STEPUP_MAX_AGE = 600;   // 초
+const stepupConfigured = (env) => AUD.test(env.ACCESS_STEPUP_AUD || "") && env.ACCESS_STEPUP_AUD !== env.ACCESS_AUD;
+
+export async function operatorOf(request, env, { now = Date.now(), load = fetchKeys, stepup = false } = {}) {
+  if (!accessConfigured(env) || (stepup && !stepupConfigured(env))) return null;
   try {
     const [h, p, sig, extra] = (request.headers.get("Cf-Access-Jwt-Assertion") || "").split(".");
     if (!sig || extra !== undefined) return null;
@@ -39,9 +44,10 @@ export async function operatorOf(request, env, { now = Date.now(), load = fetchK
     if (!await crypto.subtle.verify(alg, key, b64u(sig), new TextEncoder().encode(`${h}.${p}`))) return null;
     const c = json(p), s = now / 1000;
     if (c.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) return null;
-    if (!Array.isArray(c.aud) || !c.aud.includes(env.ACCESS_AUD)) return null;
+    if (!Array.isArray(c.aud) || !c.aud.includes(stepup ? env.ACCESS_STEPUP_AUD : env.ACCESS_AUD)) return null;
     if (!Number.isFinite(c.exp) || c.exp <= s - SKEW) return null;
     if (!Number.isFinite(c.iat) || c.iat > s + SKEW) return null;
+    if (stepup && c.iat < s - STEPUP_MAX_AGE) return null;
     if (c.nbf !== undefined && !(Number.isFinite(c.nbf) && c.nbf <= s + SKEW)) return null;
     // 사람만 들인다. 기계용 표(service token)에는 email 이 없다.
     return typeof c.email === "string" && c.email.includes("@") ? c.email : null;

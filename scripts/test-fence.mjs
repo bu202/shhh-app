@@ -114,8 +114,9 @@ const CLASSIFIED = {
   "worker/note.js":          "A-1 온라인 workload(새 가입 길) — 부르는 쪽이 감싼 env 를 넘기고 문장마다 fence 를 단다",
   "worker/admin/access.js":  "관리자 신원 확인 — DB 를 만지지 않는다",
   "worker/admin/record.js":  "관리자 열람 대장 적기 — 별관에만 쓴다",
-  "worker/admin/state.js":   "B 운영 상태 읽기 — 별관만 읽는다. 주 D1 은 fence.js 의 번호 대조 하나뿐이다",
-  "worker/admin/index.js":   "관리자 화면 — 스스로 질의하지 않고 state.js 를 부른다",
+  "worker/admin/state.js":   "B 운영 상태 · 횟수 · 열람 기록 읽기 — 별관만 읽는다. 주 D1 은 fence.js 의 번호 대조 하나뿐이다",
+  "worker/admin/members.js": "A-1 관리자의 회원 조치 — 부르는 쪽(index.js)이 임차증을 쥐고 감싼 env 를 넘기며 문장마다 fence 를 단다",
+  "worker/admin/index.js":   "관리자 화면 — 스스로 질의하지 않는다. 회원을 만지는 일은 임차증 안에서 members.js 를 부른다",
 };
 
 // ── 예외: 사용자 데이터 표를 만지지만 fence 를 안 지나는 자리 ─────────────

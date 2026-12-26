@@ -263,6 +263,17 @@ export async function drainState(env, now = Date.now()) {
 export const BARRIER_FREE_SQL =
   "NOT EXISTS (SELECT 1 FROM maintenance WHERE id = 1 AND barrier_kind IS NOT NULL)";
 
+// 날마다의 횟수 — 무엇이 몇 번 있었나만 센다. **누구인지는 받지도 적지도 않는다**(`PWA3-11` · migration 0010).
+// ⚠️ 못 세도 손님의 일은 그대로 간다 — 세는 것이 로그인을 막으면 안 된다. 사본을 뜨는 동안의 횟수는 빠진다([R-BK-3]).
+export const kstDay = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
+export async function tally(env, scope, outcome, now = Date.now()) {
+  try {
+    await env.LEDGER.prepare(
+      `INSERT INTO daily_counts (day, scope, outcome, n) SELECT ?, ?, ?, 1 WHERE ${BARRIER_FREE_SQL}
+       ON CONFLICT (day, scope, outcome) DO UPDATE SET n = n + 1`).bind(kstDay(now), scope, outcome).run();
+  } catch { /* 위 */ }
+}
+
 // 사람이 봐야 할 셔터인가. **표시만 한다** — 만료된 사본 자물쇠는 정리 크론이 푼다(규칙 [R-BK-4] · 회의 46).
 //   자물쇠가 있으면: 만료를 넘겼나(공사 · 크론이 못 푼 사본).
 //   자물쇠가 없으면: 셔터가 오래 내려가 있나 · 전환이 중간에 멈춰 있나. 일부러 내린 것과 끊긴 것을 못 가르므로

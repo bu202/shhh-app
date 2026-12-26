@@ -78,8 +78,9 @@ async function login(env, sub, { token = "at", app, on, cbEnv = env } = {}) {
 }
 const sha = async (s) => Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(s))).toString("base64url");
 // 두 장부의 내용 전부(임차증 · 횟수 세기 제외 — 요청이 오면 언제나 움직이는 칸이다).
+// `daily_counts` 는 날마다의 횟수다 — 회원을 가리키는 칸이 없어 「그 계정의 장부」가 아니다(migration-ledger 0010).
 const dump = (env) => JSON.stringify([env.DB, env.LEDGER].map((d) => d._db.prepare(
-  "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('write_leases','rate_limits') ORDER BY name").all()
+  "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('write_leases','rate_limits','daily_counts') ORDER BY name").all()
   .map(({ name }) => [name, d._db.prepare(`SELECT * FROM ${name}`).all()])));
 
 // ══ 0. 주인 시간이 안 재졌으면 크론은 아무 일감도 안 집는다 ═══════════════

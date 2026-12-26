@@ -441,6 +441,48 @@ const cookieOf = (res, name) => (res.headers.getSetCookie()
   }
 }
 
+// ══ E7. 운영자가 막은 회원은 **스스로 못 푼다** (설계서 §4-13 · 2026-12-26 사용자 결정) ═══
+{
+  const env = makeEnv();
+  const A = await mkUser(env, "kakao", "blocked");
+  const at = Date.now();
+  // 막히기 전에 받아 둔 재개 티켓도 안 통한다 — 세대가 같아도 푸는 길에 이 조건이 있다.
+  env.DB._db.exec(`UPDATE users SET suspended_at = ${at}, blocked_at = ${at} WHERE id = '${A.uid}'`);
+  const tk = await ticketFor(env, A.uid, "kakao", A.sub);
+  const seat = () => env.DB._db.prepare("SELECT suspended_at AS s, blocked_at AS b FROM users WHERE id = ?").get(A.uid);
+  assert.equal((await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: tk } })).status, 401, t("E7: ⛔ 막힌 회원이 스스로 재개했다"));
+  assert.deepEqual({ ...seat() }, { s: at, b: at }, t("E7: 막힘이 풀렸다"));
+
+  env.DB._db.exec("DELETE FROM sessions");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => /kauth|kapi/.test(String(url))
+    ? new Response(JSON.stringify({ access_token: "at", id: "blocked" }), { headers: { "Content-Type": "application/json" } }) : real(url);
+  try {
+    const start = await req(env, "/login/kakao?return=" + encodeURIComponent(ORIGIN + "/") + "&n=abc");
+    const st = new URL(start.headers.get("Location")).searchParams.get("state");
+    const cb = await worker.fetch(new Request(`https://api.test/api/cb/kakao?code=c&state=${encodeURIComponent(st)}`,
+      { headers: { Cookie: "shh_t=" + cookieOf(start, "shh_t") } }), env);
+    assert.match(cb.headers.get("Location") || "", /#login=blocked$/, t("E7: 막혔다고 말하지 않는다"));
+    assert.ok(!cookieOf(cb, "shh_rz"), t("E7: ⛔ 막힌 회원에게 재개 티켓을 줬다"));
+    assert.equal(dcount(env, "sessions"), 0, t("E7: ⛔ 막힌 회원에게 세션을 줬다"));
+  } finally { globalThis.fetch = real; }
+  // 풀리면 원래대로다 — 막는 쪽만 재면 영영 안 열리는 것을 못 잡는다.
+  env.DB._db.exec(`UPDATE users SET blocked_at = NULL WHERE id = '${A.uid}'`);
+  assert.equal((await req(env, "/me/resume", { method: "POST", cookies: { shh_rz: await ticketFor(env, A.uid, "kakao", A.sub) } })).status, 200, t("E7: 막힘이 없는데 재개가 안 된다"));
+}
+
+// ══ E8. 답하지 못한 요청은 「어느 문이 몇 번」으로만 남는다(Pages 는 기록을 저장하지 않는다) ═══
+{
+  const env = makeEnv(), A = await mkUser(env, "kakao", "err"), raw = env.DB;
+  env.DB = { ...raw, prepare: (q) => { if (/books|friendships/.test(q)) throw new Error("D1_ERROR"); return raw.prepare(q); } };
+  const log = console.log; console.log = () => {};
+  try {
+    for (const p of ["/book", `/friends/${A.uid}/book`]) assert.equal((await req(env, p, { token: A.token })).status, 500, t(`E8: ${p} 가 500 이 아니다 — 재려던 자리가 아니다`));
+  } finally { console.log = log; }
+  const rows = env.LEDGER._db.prepare("SELECT scope, outcome, n FROM daily_counts WHERE scope = 'error' ORDER BY outcome").all().map((r) => ({ ...r }));
+  assert.deepEqual(rows, [{ scope: "error", outcome: "/book", n: 1 }, { scope: "error", outcome: "/friends/:id/book", n: 1 }], t("E8: 오류를 안 셌거나 회원 번호가 남았다"));
+}
+
 console.log(`test-rights: ${n}개 통과 — 내려받기(세션 uid 만 · 남의 subject·단어 0건 · 비밀값 0건 · `
   + `no-store · 입력 uid 자리 없음) · 처리정지(모든 기기 · 데이터 보존 · 멱등 · CSRF) · `
   + `정지 fail-closed(11경로 403 · 로그아웃만 허용) · 재개(1회용 · replay · 만료 · 제공자/subject `

@@ -45,7 +45,7 @@ import { NICKNAME_MAX, nicknameBlocked } from "./nickname.js";
 import {
   deletionMark, DELETION_KEY_VERSION, readMode, ledgerAnswers, drainState,
   acquireLease, leaseAlive, releaseLease, LEASE_MODES_REQUEST,
-  markPending, markConfirmed, sweepConfirmed, cleanupState, deletionEvidenceUsable,
+  markPending, markConfirmed, tally, sweepConfirmed, cleanupState, deletionEvidenceUsable,
 } from "./ledger.js";
 
 const P = {
@@ -177,6 +177,7 @@ export const ERROR_CODES = Object.freeze({
   "잠시 점검 중이에요": "maintenance",
   "잠시 점검 중이에요. 조금 뒤에 다시 시도해 주세요": "maintenance_retry",
   "잠시 점검 중이에요. 조금 뒤에 다시 열어주세요": "maintenance_read",
+  "운영자가 이용을 멈춘 계정이에요. 개인정보처리방침에 있는 주소로 문의해 주세요": "account_blocked",
   "처리정지 중인 계정이에요": "suspended",
   "처리정지 중인 계정이에요. 다시 시작하시려면 로그인해 주세요": "suspended_resume",
   "잠시 문제가 생겼어요": "internal",
@@ -868,7 +869,7 @@ export async function newSession(env, userId, expectedGen = null, providerKey = 
 // 여기서 읽은 `gen` 이 곧 「이 로그인이 자격을 확인한 시점」이고, `newSession` 이 그 값을
 // **INSERT 문장 안에서** 다시 요구한다.
 const loginEligibility = (env, uid) => env.DB.prepare(
-  "SELECT suspended_at AS s, leaving_at AS l, session_version AS gen FROM users WHERE id = ? AND {FENCE}")
+  "SELECT suspended_at AS s, leaving_at AS l, blocked_at AS b, session_version AS gen FROM users WHERE id = ? AND {FENCE}")
   .bind(uid).first();
 
 // 이 토큰이 누구인가. 한 번의 조인으로 **살아 있는 세션인지까지** 판정한다:
@@ -959,7 +960,7 @@ async function resumeAccount(env, t, mark) {
       `INSERT INTO consumed_signup_states (state_hash, kind, key_version, expires_at)
        SELECT ?, 'resume', ?, ? FROM users
         WHERE id = ? AND provider = ? AND provider_subject = ? AND session_version = ?
-          AND suspended_at IS NOT NULL AND leaving_at IS NULL AND {FENCE}`)
+          AND suspended_at IS NOT NULL AND leaving_at IS NULL AND blocked_at IS NULL AND {FENCE}`)
       .bind(mark, TOMBSTONE_KEY_VERSION, t.exp, t.uid, t.provider, t.subject, t.gen),
     env.DB.prepare(
       `INSERT INTO sessions (token_hash, user_id, session_version, expires_at)
@@ -2097,6 +2098,9 @@ export default {
       //    요청이 죽었나뿐이라 id 자리를 `:id` 로 바꿔 찍는다. 예외 메시지도 200자에서 자른다
       //    (제공자 응답이 통째로 실려 오는 경우가 있다).
       console.log("[error]", pathTemplate(new URL(req.url).pathname), logSafe(e && e.message, 200));
+      // Pages 는 위 줄을 **저장하지 않는다**(켜 놓고 보는 동안에만 보인다). 어느 문이 몇 번 죽었는지만 장부에 남긴다.
+      // 죽은 요청 하나가 쓰기를 하나 더 낸다. 여기 오는 요청은 이미 횟수 제한을 지났으므로 늘어나는 양도 그 안이다.
+      await tally(env, "error", pathTemplate(url.pathname));
       // 최상위 이동이면 기계용 본문을 그리지 않는다([R-APP-11] · PWA3-25). 표를 못 읽은 실패와 **같은 화면**이고,
       // 표를 읽은 뒤에 던졌어도 손님 종류는 「알 수 없음」 한 값으로 남긴다(시험 155a · 155f).
       if (/^\/(?:cb|exchange)\//.test(path)) console.log("[auth] exception guest=unknown");
@@ -2150,6 +2154,7 @@ export const AUTH_FAIL = Object.freeze({
   app_provider:        { s: 403, m: "앱에서는 아직 네이버 로그인을 할 수 없어요. 다른 방법으로 로그인해 주세요" },
   resume_unready:      { s: 503, m: "지금은 로그인할 수 없어요", hash: "fail" },
   leaving:             { s: 503, m: "탈퇴가 아직 끝나지 않았어요", hash: "leaving" },
+  blocked:             { s: 403, m: "운영자가 이용을 멈춘 계정이에요. 개인정보처리방침에 있는 주소로 문의해 주세요", hash: "blocked" },
   signup_required:     { s: 404, m: "아직 가입하지 않으셨어요",
                          extra: { signupRequired: true }, hash: "signup_required" },
   signup_failed:       { s: 500, m: "가입에 실패했어요", hash: "fail" },
@@ -2171,9 +2176,15 @@ export async function authWindowReply(env, req, url, path, name, raw) {
   const appReturn = (slot, v) => redir(`${r.back}#${slot}=${encodeURIComponent(v)}`);
   // 거래 쿠키 규칙은 한 줄이다([R-APP-8]): **이 왕복의 것임을 확인했으면** 무엇으로 끝나든 지우고, 확인
   // 못 했으면 손대지 않는다 — 방금 다른 탭에서 시작한 왕복의 쿠키일 수 있다.
-  const done = (res, ...cookies) => {
+  // 끝나는 자리가 이 하나라 횟수도 여기서 센다 — 관리자 웹의 「로그인 제공자」가 읽는다. 누구인지는 안 센다.
+  let outcome = r.kind;
+  const done = async (res, ...cookies) => {
     for (const c of cookies) res.headers.append("Set-Cookie", c);
-    if (r.kind !== "state_invalid" && r.kind !== "unbound") res.headers.append("Set-Cookie", clearTxn());
+    // 이 왕복의 것임을 확인 못 한 요청은 누구나 지어낼 수 있다 — 세면 그 요청의 장부 쓰기가 셋을 넘는다(위협 47 · T67-e).
+    if (r.kind !== "state_invalid" && r.kind !== "unbound") {
+      res.headers.append("Set-Cookie", clearTxn());
+      await tally(env, "login/" + name, outcome);
+    }
     return res;
   };
   const failed = (kind) => console.log("[auth]", kind, name, "guest=" + r.guest);
@@ -2193,7 +2204,7 @@ export async function authWindowReply(env, req, url, path, name, raw) {
   // ⛔ **자격이 사라졌다**(정지·재개·로그아웃·탈퇴가 이 왕복 도중에 완주했다).
   //    성공으로 넘기지 않는다 — 넘기면 사용자는 「끊었다」고 믿는데 세션이 산다.
   const raced = () => {
-    failed("raced");
+    failed(outcome = "raced");
     return done(toApp ? appReturn(APP_ERROR_SLOT, "session_stale")
       : viaApp ? json(env, req, { error: "로그인 상태가 바뀌었어요. 다시 로그인해 주세요", raced: true }, 409)
       : redir(r.back + "#login=fail"));
@@ -2423,6 +2434,8 @@ async function finishAuth(env, req, url, name) {
     const su = elig;
     // 나가는 중이거나 살아 있는 탈퇴 일감이 있으면 아무것도 내지 않는다([R-ST-7] · [R-ST-10] ②).
     if ((su && su.l !== null) || await liveJob(env, existing)) return out("leaving");
+    // 운영자가 막은 계정에는 재개 티켓을 안 낸다 — 내면 회원이 스스로 푼다(설계서 §4-13 · 2026-12-26 사용자 결정).
+    if (su && su.b !== null && su.b !== undefined) return out("blocked");
     if (su && su.s !== null && su.s !== undefined) {
       let ticket;
       try { ticket = await makeResumeTicket(env, existing, name, who.subject, Number(su.gen)); }
@@ -2638,6 +2651,9 @@ async function route(req, env, rc) {
       if (!note) return used();
       const v = await idvVerdict(env, req, now);
       if (v === BROKEN) return guardClosed(env, req, path);
+      // 이유별 횟수만 센다(`PWA3-11`). ⛔ 만 14세 미만은 **아무것도 안 남긴다** — 그 갈래에서는 부르지 않는다.
+      // 너무 자주(429)도 안 센다 — 막힌 요청마다 쓰기를 더하면 막는 뜻이 준다.
+      const count = (outcome) => tally(env, "idv", outcome, now);
       if (v === OVER) return json(env, req, { error: "본인확인을 너무 자주 시도하셨어요. 잠시 뒤에 다시 시도해 주세요" }, 429,
         { "Retry-After": String(Math.ceil(GATE6.idvShort.windowMs / 1000)) });
       // 표식 ⓐ — 회사를 부르기 **전**이다. 진 요청 · 이미 소진된 시도는 부르지 않는다.
@@ -2646,25 +2662,32 @@ async function route(req, env, rc) {
       const hash = await attemptHash(env, note.a);
       if (!(await claimIdv(env, { hash, noteExp: note.exp, lastExp: note.exp + NOTE_TTL, now }))) return used();
       // 여기부터 이 가입 시도는 소진됐다 — 실패 · 답 유실도 다시 부르지 않는다([R-ST-4] ③ · 141h · 141i).
-      const failed = () => json(env, req, { error: "본인확인이 끝나지 않았어요. 다시 시도해 주세요" }, 400);
+      const failed = async (outcome) => {
+        await count(outcome);
+        return json(env, req, { error: "본인확인이 끝나지 않았어요. 다시 시도해 주세요" }, 400);
+      };
       const token = body && typeof body.idv === "string" && body.idv.length <= 2048 ? body.idv : "";
-      if (!token) return failed();
+      if (!token) return failed("bad_request");
       const ans = await jsonFetch(GATE6.idvVerifyUrl, {
         method: "POST", body: JSON.stringify({ token }), headers: { "Content-Type": "application/json" },
       });
       // 성공인데 필수 칸이 빠진 답은 통과가 아니다([R-HUM-1] ④ 의 선례).
-      if (!ans || ans.success !== true || typeof ans.di !== "string" || !ans.di) return failed();
+      if (!ans) return failed("no_answer");
+      if (ans.success !== true || typeof ans.di !== "string" || !ans.di) return failed("rejected");
       const ok14 = age14Ok(ans.birthdate, now);
-      if (ok14 === null) return failed();
+      if (ok14 === null) return failed("rejected");
       const d = await idvSubjectHash(env, ans.di);
       // 겹침(`PWA3-44` 가) — 어느 문으로 가입했는지는 말하지 않는다.
-      if (await env.DB.prepare("SELECT 1 FROM users WHERE idv_subject_hmac = ? AND {FENCE}").bind(d).first())
+      if (await env.DB.prepare("SELECT 1 FROM users WHERE idv_subject_hmac = ? AND {FENCE}").bind(d).first()) {
+        if (ok14) await count("already_member");
         return json(env, req, { error: "이미 가입돼 있어요. 로그인해 주세요" }, 409);
+      }
       if (!ok14) return json(env, req, { error: "만 14세 미만은 가입하실 수 없어요" }, 403);
       const next = await makeNote(env, provider, {
         s: 6, a: note.a, g: note.g, pk: note.pk, u: note.u,
         d, dv: IDV_KEY_VERSION, age14: true, bd: await sealBirthdate(env, ans.birthdate),
       }, { now, noteMax: GATE6.noteMax });
+      await count("passed");
       const r = new Response(null, { status: 204, headers: { ...cors(env, req) } });
       r.headers.append("Set-Cookie", setSignupCookie(next));
       return r;
@@ -2774,6 +2797,7 @@ async function route(req, env, rc) {
       }
       // 표식 ⓑ 를 못 땄으면(이미 쓴 시도 · 표식 ⓐ 없음 · 쪽지 만료) 뒤 문장은 아무것도 안 적었다 — 조건 ⓒ 거절.
       if (!(await env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND {FENCE}").bind(uid).first())) return refused();
+      await tally(env, "signup/" + provider, "done", now);
       // 출입증은 지금 로그인과 같은 쿠키 하나다(결정24-가 · [R-SES-1]) — 본문에는 성공 표시만.
       const r = json(env, req, { ok: true });
       r.headers.append("Set-Cookie", setCookie(token));

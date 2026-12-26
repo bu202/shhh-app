@@ -25,7 +25,7 @@ export const APP_SESSION_BODY = Object.freeze(["rc", "verifier", "provider"]);
 
 // 앱이 갈라 읽는 실패 이름표 — 앱 복귀 주소의 `#e=` 와 번호표 창구의 `code` 에 오는 것.
 export const APP_FAILURES = Object.freeze([
-  "app_provider_unavailable", "bad_format", "client_outdated", "internal", "login_canceled",
+  "account_blocked", "app_provider_unavailable", "bad_format", "client_outdated", "internal", "login_canceled",
   "login_device_mismatch", "login_disabled", "login_failed", "login_retry", "login_unavailable",
   "session_stale", "signup_required", "suspended_resume", "ticket_invalid",
 ]);

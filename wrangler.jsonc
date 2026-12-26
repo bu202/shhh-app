@@ -13,7 +13,8 @@
   //    있다」는 착각을 만든다. 경로를 지운다 — `scripts/test-config.mjs` 가 이제 잰다(2026-08-19).
   "name": "shhh-app",
   "compatibility_date": "2026-08-07",
-  "observability": { "enabled": true },
+  // ⚠️ `observability` 를 적지 않는다 — Pages 가 지원하지 않는 칸이다. 기본값과 같으면 배포 도구가 말없이 무시해서
+  //    「기록이 저장된다」고 잘못 믿게 된다(2026-12-26 실측 · docs/release/APP4_STAGING_ADS.md §3).
   // ⚠️ **레포 루트를 배포하지 않는다.** 전에는 `"."` 이라 CLAUDE.md · worker/index.js ·
   // scripts/*.mjs · wrangler.jsonc · package.json 이 전부 공개됐다(라이브에서 200 확인).
   // `npm run build` 가 브라우저가 실제로 부르는 것만 dist/ 로 옮긴다 —

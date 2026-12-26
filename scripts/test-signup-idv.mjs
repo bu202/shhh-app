@@ -372,6 +372,15 @@ const count = (env, table, where = "", ...a) =>
     assert.ok(r.status === 409 && r.code === "already_member" && r.set === null, t(`G14: 겹침이 ${r.status} ${r.code}`));
     assert.ok(!JSON.stringify(r.body).includes("naver"), t("G14: 겹침 답이 어느 문인지 말했다"));
     assert.ok(co.calls === 1 && await claimRow(env, a), t("G14: 겹침 시도의 표식 · 호출이 다르다"));
+    // 만 14세 미만은 횟수에도 안 남는다 — 이미 회원 행과 겹쳐도, 안 겹쳐도.
+    const counts = () => JSON.stringify(env.LEDGER._db.prepare("SELECT outcome, n FROM daily_counts WHERE scope = 'idv' ORDER BY outcome").all());
+    const before = counts();
+    assert.equal(before, '[{"outcome":"already_member","n":1}]', t(`G14: 겹침을 다르게 셌다 ${before}`));
+    co.answer = ok("20200101", di);
+    assert.equal((await idv(env, (await stage(env, 5)).text)).code, "already_member", t("G14: 겹친 미만의 답이 바뀌었다"));
+    co.answer = ok("20200101");
+    assert.equal((await idv(env, (await stage(env, 5)).text)).code, "age_not_allowed", t("G14: 미만의 답이 다르다"));
+    assert.equal(counts(), before, t("G14: 만 14세 미만이 횟수에 남았다"));
   }
 
   // G15. 만 14세 — 한국 날짜로 생일 당일부터 넘는다 · 미만이면 `age_not_allowed` 이고 다음 쪽지가 없다.

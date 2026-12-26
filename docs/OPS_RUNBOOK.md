@@ -146,7 +146,7 @@ npx wrangler d1 create shhh-ledger              # → database_id 가 출력된�
 # ⛔ 빈 장부이므로 **전부를 한 번에** 올린다(회의 19) — 사본 도구가 뒤쪽 공사의 칸을 읽어서, 나누면 사본을 못 뜬다.
 for f in migrations-ledger/0*.sql; do echo "== $f"; npx wrangler d1 execute shhh-ledger --remote --file "$f" || break; done
 # 표가 다 생겼는지 — 아래 이름이 모두 보여야 한다:
-#   admin_reads backups cleanup_runs deletion_jobs deletion_keys deletions lease_resolutions maintenance rate_limits transitions write_leases
+#   admin_reads backups cleanup_runs daily_counts deletion_jobs deletion_keys deletions lease_resolutions maintenance rate_limits transitions write_leases
 npx wrangler d1 execute shhh-ledger --remote --command "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
 # 초기 행이 들어갔는지 (mode=open · epoch 는 아무 값)
 npx wrangler d1 execute shhh-ledger --remote --command \
@@ -747,7 +747,7 @@ D1 이 청구하는 `rows_written` 은 **기본키·보조 인덱스 갱신까�
 배포 뒤 다음을 실측해 확정한다.
 
 1. **요청 유형별 실제 읽기·쓰기 행.** D1 응답의 `meta.rows_read`·`meta.rows_written` 을 본다.
-   - 관측(observability)이 켜져 있으므로 `wrangler pages deployment tail` 로 표본을 뜬다.
+   - Pages 는 기록을 저장하지 않으므로 **켜 놓고 보는 동안의** 표본만 `wrangler pages deployment tail` 로 표본을 뜬다.
    - ⛔ **그 값을 공개 응답에 싣지 않는다.** 운영 정보다.
 2. **익명 요청의 실제 비용** — 결정 4 이후 0 이어야 한다. 0 이 아니면 값싼 문에 구멍이 있다.
 3. **일일 무료 한도 소진 예상치** — 위 둘로 다시 계산한다.
@@ -1165,11 +1165,11 @@ npx wrangler d1 execute shhh-ledger --remote --command \
 | 6 | 빈 별관을 짓는다 | 삭제 표식 장부를 만들고 공사 전부를 올린다(§2) | 필요 | 표가 하나라도 모자란다 |
 | 7 | 본관의 밀린 공사를 한다 | 손 사본 → 주 장부 `0005` ~ `0007`(§19-5) | 필요 | 사본이 안 풀리거나 행 수가 다르다 |
 | 8 | 두 장부의 번호를 맞추고 사본을 뜬다 | 스위치 두 번(§19-6) → 사본 도구(§18-2) | 필요 | `synced` 가 참이 아니다 · 사본 검증이 실패한다 |
-| 9 | 본관에 새 칸을 더한다 | 주 장부 `0008` · `0009` · `0011` · `0012`(§19-7) → 조건이 되면 `0010`(§19-8) | 필요 | 한 줄이라도 실패하면 거기서 멈추고 알린다 |
+| 9 | 본관에 새 칸을 더한다 | 주 장부 `0008` · `0009` · `0011` · `0012` · `0013`(§19-7) → 조건이 되면 `0010`(§19-8) | 필요 | 한 줄이라도 실패하면 거기서 멈추고 알린다 |
 | 10 | 바꿔 달 새 코드를 올린다 | 바인딩 커밋(§4) → 앱 배포(§7 의 5) → 정리 크론 배포(§7 의 6) | 필요 | `/api/ready` 가 §8 의 기대값이 아니다 |
 | 11 | 문을 연다 | 이 문서의 범위 밖이다 — 출시 게이트가 정한다 | 필요 | 정리 크론이 배포돼 실제로 돌고 있지 않다(§9 — 죽은 사본 도구의 잠금을 크론이 푼다) · `/api/ready` 의 `cleanupAlert` 가 참이다(잠금 없이 오래 내려간 셔터도 여기에 뜬다 · 코드는 2026-12-24 에 넣었고 배포 전이다 · 회의 43 · 46) |
 
-⛔ **장부 공사가 언제나 코드보다 먼저다.** 새 코드는 로그인할 때마다 `0012` 의 칸을 읽는다 — 코드가 먼저 나가면 로그인이 전부 실패한다.
+⛔ **장부 공사가 언제나 코드보다 먼저다.** 새 코드는 로그인할 때마다 `0012` 와 `0013` 의 칸을 읽는다 — 코드가 먼저 나가면 로그인이 전부 실패한다.
 거꾸로 새 칸이 먼저 생기는 것은 괜찮다: 지금 배포된 옛 코드(`cf0ea50`)는 새 칸을 읽지 않고, 다시 짠 표에도 세 칸짜리 옛 문장이
 그대로 들어간다(`scripts/test-ops-race.mjs` 공사-ㄴ 이 잰다).
 
@@ -1374,9 +1374,11 @@ npx wrangler d1 execute shhh-db --remote --file migrations/0011_idv_reverify_att
 npx wrangler d1 execute shhh-db --remote --command "SELECT COUNT(*) AS n FROM idv_reverify_attempts"   # → 0
 npx wrangler d1 execute shhh-db --remote --file migrations/0012_account_leaving.sql
 npx wrangler d1 execute shhh-db --remote --command "SELECT COUNT(leaving_at) AS n FROM users"          # → 0
+npx wrangler d1 execute shhh-db --remote --file migrations/0013_operator_block.sql
+npx wrangler d1 execute shhh-db --remote --command "SELECT COUNT(blocked_at) AS n FROM users"          # → 0
 ```
 
-⚠️ `0008` 과 `0012` 는 두 번 돌리면 실패한다. 답을 못 받았으면 다시 치기 전에 확인 명령으로 칸이 있는지 본다.
+⚠️ `0008` · `0012` · `0013` 은 두 번 돌리면 실패한다. 답을 못 받았으면 다시 치기 전에 확인 명령으로 칸이 있는지 본다.
 `0008` 이 칸은 더했는데 유일 인덱스에서 멈췄으면, 겹치는 값부터 센다 — `SELECT idv_subject_hmac, COUNT(*) FROM users WHERE idv_subject_hmac IS NOT NULL GROUP BY 1 HAVING COUNT(*) > 1`.
 
 ### 19-8. 가입 표식 표 다시 짜기 `0010`
@@ -1434,3 +1436,34 @@ node scripts/rebuild.mjs status
 
 ⚠️ **옛 판으로 되돌려도 `LEDGER` 바인딩이 함께 빠진다** — 옛 판의 설정에는 그것이 없어서 계정 문이 전부 닫힌다. 안전한 쪽이지만
 회원은 그동안 로그인할 수 없다. 여는 채로 되돌리고 싶으면 새 판에서 고친 것을 앞으로 배포한다.
+
+## 20. 관리자 웹 열기 — 한 번만 한다 (2026-12-26 · APP-4)
+
+비유: 관리실을 여는 날이다. 문을 먼저 달고 나서 안에 물건을 들인다. ⛔ 전부 별도 승인 대상이고 아직 하나도 안 했다.
+앞서 되어 있어야 할 것: 본관 공사 `0013` 과 별관 공사 전부(§2 · §19).
+
+1. 주소를 정한다(회원용 주소와 다른 이름).
+2. Cloudflare Access 에 규칙을 **둘** 세운다. 들어올 수 있는 사람은 운영자 이메일만, 로그인 방법에 다단계 확인을 켠다.
+   - 주소 전체 → 그 규칙의 표시(Application Audience)가 `ACCESS_AUD`
+   - 같은 주소의 `/act/*` → 표시가 `ACCESS_STEPUP_AUD`. 이 규칙은 짧은 시간마다 **다시 로그인**하게 둔다. 코드는 10분이 지난 증명서를 안 받는다.
+   ⚠️ 코드가 재는 것은 증명서가 **언제 나왔나**이다. 문지기가 로그인 없이 새 증명서를 내주게 두면 다시 확인이 이름뿐이 된다 — 연 뒤에 11분을 기다렸다가 「열기」를 눌러 진짜로 다시 묻는지 본다.
+3. 본보기를 복사해 빈칸(`PLACEHOLDER`)을 채운다. 만든 파일은 저장소에 올라가지 않는다.
+4. 비밀값 셋을 넣는다: `ADMIN_READ_KEY`(새로 만든 32바이트) · `BIRTHDATE_KEY` · `DELETION_KEY`(둘은 앱과 같은 값).
+5. 배포하고 아래를 확인한다.
+
+```bash
+cp worker/admin/wrangler.example.jsonc worker/admin/wrangler.jsonc
+```
+
+```bash
+npx wrangler deploy --config worker/admin/wrangler.jsonc
+```
+
+| 확인할 것 | 되어야 할 모습 |
+|---|---|
+| 로그인하지 않은 창에서 주소를 연다 | 문지기의 로그인 화면이 나온다 |
+| 운영자로 들어간다 | 점검 상태가 보이고, 열람 기록에 그 줄이 있다 |
+| 회원 화면에서 「열기」 | 문지기가 다시 묻고, 돌아와 한 번 더 눌러야 열린다 |
+| `workers.dev` 주소 | 없다 |
+
+**멈출 때**: 로그인 없이 우리 화면이 보이거나, 「열기」가 다시 묻지 않으면 바로 배포를 지운다. 회원 장부는 바뀐 것이 없다.

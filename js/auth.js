@@ -890,6 +890,7 @@ if (typeof document !== "undefined") {
     }
     // 제공자가 잠깐 답을 못 했다 — 거절당한 것이 아니다. 문장은 서버의 `login_retry` 와 같다.
     if (status === "retry") { takeNonce(); toast("로그인 확인이 잠시 안 돼요. 잠시 뒤 다시 해 주세요"); return false; }
+    if (status === "blocked") { takeNonce(); toast("운영자가 이용을 멈춘 계정이에요. 개인정보처리방침에 있는 주소로 문의해 주세요"); return false; }
     if (status === "leaving") { takeNonce(); toast("탈퇴가 아직 끝나지 않았어요"); return false; }
     if (status !== "ok") { takeNonce(); toast("로그인에 실패했어요. 다시 시도해 주세요."); return false; }
     const mine = takeNonce();

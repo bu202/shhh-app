@@ -1,0 +1,30 @@
+{
+  // ⚠️ **이것은 템플릿이다. 이 파일로는 배포되지 않는다.** 실제 설정(`wrangler.jsonc`)은 저장소에 없다(`.gitignore`).
+  //    주소 · 문지기(Cloudflare Access) 규칙 둘 · 비밀값은 사람이 정하고 넣는다 — `docs/USER_TODO.md` 의 APP-4 절.
+  "name": "shhh-admin",
+  "main": "index.js",
+  "compatibility_date": "2026-08-07",
+  "observability": { "enabled": true },
+  // ⛔ 문지기를 비껴 가는 주소를 만들지 않는다. 둘 다 적지 않으면 배포하는 순간 공개 주소가 생긴다.
+  //    (비껴 와도 코드가 증명서를 다시 보므로 안 열리지만, 문은 하나여야 한다.)
+  "workers_dev": false,
+  "preview_urls": false,
+  // ⬇️ 운영자 전용 주소. 아직 정하지 않았다.
+  "routes": [{ "pattern": "PLACEHOLDER-admin-host", "custom_domain": true }],
+  "vars": {
+    // 회원용 앱과 **같은 값**이어야 한다 — 생년월일을 잠글 때 이 주소를 함께 묶었다.
+    "APP_ORIGIN": "https://withshhh.com",
+    "ACCESS_TEAM_DOMAIN": "PLACEHOLDER.cloudflareaccess.com",
+    // 문지기 규칙 둘의 표시(Application Audience). ⛔ 서로 달라야 한다 — 같으면 조치 화면이 닫힌다.
+    //    앞의 것은 주소 전체, 뒤의 것은 `/act/*` 만이다 — 짧은 시간마다 다시 확인받게 세운다.
+    "ACCESS_AUD": "PLACEHOLDER-whole-host",
+    "ACCESS_STEPUP_AUD": "PLACEHOLDER-act-path"
+  },
+  // 비밀값 셋은 여기 적지 않고 `wrangler secret put` 으로 넣는다:
+  //   ADMIN_READ_KEY — 열람 대장 전용(32바이트 base64url · 새로 만든다)
+  //   BIRTHDATE_KEY · DELETION_KEY — 회원용 앱에 넣은 것과 **같은 값**. 삭제 열쇠가 다르면 삭제 조치가 닫힌다
+  "d1_databases": [
+    { "binding": "DB", "database_name": "shhh-db", "database_id": "c279078b-cb82-4926-a593-461993cd1f77" },
+    { "binding": "LEDGER", "database_name": "shhh-ledger", "database_id": "0000PLACEHOLDER-0000-0000-0000-000000000000" }
+  ]
+}

@@ -96,6 +96,20 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
     t(".gitignore 에 정리 Worker 의 실제 설정이 없다 — 실제 id 가 커밋될 수 있다"));
 }
 
+// ══ 2-b. 관리자 웹 템플릿 — 코드가 읽는 이름이 다 적혀 있고, 공개 주소가 저절로 안 생기나 ══
+{
+  const T = "worker/admin/wrangler.example.jsonc", text = R(T), conf = parse(T);
+  assert.ok(has("worker/admin/" + conf.main), t("관리자 웹 설정의 main 이 없는 파일을 가리킨다"));
+  assert.equal(conf.workers_dev === false && conf.preview_urls === false, true, t("관리자 웹에 문지기를 비껴 가는 주소가 생긴다"));
+  assert.match(R(".gitignore"), /worker\/admin\/wrangler\.jsonc/, t(".gitignore 에 관리자 웹의 실제 설정이 없다"));
+  const names = new Set(["BIRTHDATE_KEY", "DELETION_KEY", "APP_ORIGIN"]);   // note.js · ledger.js 를 거쳐 쓰는 것
+  for (const f of ["access", "index", "members", "record", "state"])
+    for (const m of R(`worker/admin/${f}.js`).matchAll(/\benv\.([A-Z][A-Z0-9_]+)/g)) names.add(m[1]);
+  assert.ok(names.size >= 8, t("관리자 웹이 읽는 설정 이름을 못 찾았다 — 검사기가 낡았다"));
+  assert.deepEqual([...names].filter((x) => !text.includes(x)), [], t("관리자 웹 템플릿에 빠진 설정 이름이 있다"));
+  assert.equal(conf.vars.APP_ORIGIN, parse(ROOT).vars.APP_ORIGIN, t("관리자 웹의 APP_ORIGIN 이 앱과 다르다 — 생년월일이 안 열린다"));
+}
+
 // ══ 3. 정리 Worker 설정이 코드가 요구하는 것을 다 갖췄나 ═════════════════
 {
   const cfg = parse(CLEANUP_TEMPLATE);
