@@ -62,8 +62,7 @@ const TABS = {
     body: async (env, now) => table(await cleanupRows(env, now)) },
   "/reads": { name: "열람 기록", about: "운영자가 언제 어디서 무엇을 열어 보고 무엇을 하려 했는지 보여 줍니다. 2년 동안 보관합니다.",
     body: async (env, now, page) => {
-      // ⚠️ 이 안내 글은 권고 문구다 — 사용자가 확정하면 「(확정 전 문구)」를 지운다(docs/USER_TODO.md).
-      const note = "<p>실제로 본 횟수가 아니라 열어 보려 한 횟수예요. 첫 기록에 실패한 시도는 여기에 없어요. <small>(확정 전 문구)</small></p>";
+      const note = "<p>실제로 본 횟수가 아니라 열어 보려 한 횟수예요. 첫 기록에 실패한 시도는 여기에 없어요.</p>";
       const got = await readRows(env, page);
       if (!got) return `${note}<p class="warn">${NO}</p>`;
       // 회원 칸은 되돌릴 수 없는 표식의 앞부분이다 — 같은 회원인지만 견줄 수 있고 누구인지는 알 수 없다.

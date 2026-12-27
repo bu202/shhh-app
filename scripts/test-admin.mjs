@@ -127,7 +127,7 @@ for (const path of ["/status", "/cleanup", "/backups", "/idv", "/providers", "/r
   await tally({ LEDGER: { prepare() { throw new Error("down"); } } }, "idv", "passed", NOW); ok(true, "못 세도 던지지 않는다");
   C.exec("UPDATE maintenance SET barrier_kind = NULL, barrier_owner = NULL, barrier_expires_at = NULL WHERE id = 1");
   const log = await page(e, "/reads");
-  ok(log.includes("실제로 본 횟수가 아니라") && log.includes("확정 전 문구") && flat(log).includes("|op@example.test|203.0.113.9|보기: 본인확인|화면 열기|"), "열람 기록이 보이고 안내 글은 확정 전이라고 적는다");
+  ok(log.includes("실제로 본 횟수가 아니라") && !log.includes("확정 전") && flat(log).includes("|op@example.test|203.0.113.9|보기: 본인확인|화면 열기|"), "열람 기록이 보이고 안내 글은 정한 문구 그대로다");
 }
 
 // ── 회원 탭과 조치 ──
