@@ -34,3 +34,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   X-Content-Type-Options: nosniff
+
+# 연습용 주소만 검색에서 뺀다. ⛔ 운영 주소나 `/*` 에 이 줄을 옮기면 진짜 사이트가 검색에서 사라진다.
+https://staging.withshhh.com/*
+  X-Robots-Tag: noindex

@@ -393,6 +393,10 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
   assert.ok(stg.r2_buckets.every((b) => /-staging$/.test(b.bucket_name)) && /-staging$/.test(stg.name) && pre.kv_namespaces.length === 0, t("연습용 설정이 운영의 보관함 · 이름 · KV 를 쓴다"));
   // 연습용 주소는 앱의 staging 빌드에 박힌 그 주소 하나다. 운영 도메인 아래라야 속도 제한 규칙이 걸린다.
   assert.deepEqual([pre.vars.APP_ORIGIN, pre.vars.EDGE_GUARD], ["https://staging.withshhh.com", "waf"], t("연습용 주소나 방어 선언이 정한 것과 다르다"));
+  // 검색에서 빼는 표시는 연습용 주소에만 — 다른 자리에 붙으면 진짜 사이트가 검색에서 사라진다.
+  const noindexAt = (f) => { let at = ""; return f.split("\n").flatMap((l) => { if (/^[^\s#]/.test(l)) at = l.trim(); return /^\s+X-Robots-Tag:/i.test(l) ? [at] : []; }); };
+  assert.deepEqual(noindexAt("/*\n  A: b\n  X-Robots-Tag: noindex\n"), ["/*"], t("검색 표시 검사가 헛돈다"));
+  assert.deepEqual(noindexAt(R("_headers")), [pre.vars.APP_ORIGIN + "/*"], t("검색에서 빼는 표시가 연습용 주소에만 있지 않다"));
   // 연습은 운영과 같은 모양이라야 뜻이 있다 — 다른 것은 이름 · 장부 · 보관함뿐이다.
   const shape = ({ name, d1_databases, r2_buckets, ...c }) => JSON.stringify([c, d1_databases.map((d) => d.binding), r2_buckets.map((b) => b.binding)]);
   assert.equal(shape(stg), shape(live), t("연습용 크론의 설정이 운영 템플릿과 다르다"));

@@ -1213,7 +1213,7 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    ⚠️ 무료 요금제의 하루 쓰기 한도(10만 줄)는 **계정 전체가 같이 쓴다** — 지어낸 행은 한 회차에 합쳐 5,000줄까지만 넣고, 넣기 전에
    `npx wrangler d1 info shhh-db` 로 그날 운영이 쓴 양을 본다. 한도는 **인덱스까지 센다**: 4,950줄이 14,850 으로 잡혔고, 표 다시 짜기까지
    하면 그날 이 장부의 합이 24,632 였다(2026-12-24).
-6. **앱이 들어가는 연습용 주소 `staging.withshhh.com` 열기**(2026-12-27 사용자 결정 · ⛔ 아직 안 열었다). ① 과 ④ 는 올리기 직전에 승인을 받는다.
+6. **앱이 들어가는 연습용 주소 `staging.withshhh.com` 열기**(2026-12-27 사용자 결정). ✅ ① ~ ③ 은 2026-12-30 에 승인받고 했다(아래 기록) — ⛔ ④ 부터는 안 했다. ④ 는 올리기 직전에 따로 승인을 받는다.
    위 4 의 기대값 표는 문을 열기 **전**(`staging.shhh-app.pages.dev`)의 것이다.
 
    | 차례 | 쉬운 말 | 실제로 하는 일 | 여기서 멈추는 때 |
@@ -1229,7 +1229,11 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    **⑤ 의 기대값**(로그인 회사 값을 넣기 전 · `scripts/test-deploy-matrix.mjs` D6-2 가 진짜 설정으로 잰다): `abuseReady` · `ledgerBound` 는 `true`, `ready` · `signupReady` · `signupEntrance` 는 `false`,
    `providers` 는 `[]`. 계정 창구는 로그인하지 않았으니 401, 옛 주소 `staging.shhh-app.pages.dev` 는 출입문(Access)을 지난 뒤 화면과 읽기 요청을 새 주소로 돌려보내고(302), 쓰기 요청은 403 으로 막는다.
    ⚠️ 이 주소 앞에는 출입문(Access)이 없다 — 주소를 아는 누구나 화면을 연다. 그래서 새 가입은 잠근 채로 두고, 다 재면 닫는다.
-   ⚠️ 검색에 안 걸리게 하는 머리말(`X-Robots-Tag: noindex`)이 우리 주소에도 붙는지는 공식 문서에 없다 — ② 에서 `curl -sI` 로 보고, 없으면 ④ 전에 넣는다.
+   ⚠️ 검색에서 빼는 머리말(`X-Robots-Tag: noindex`)은 새 주소에 저절로 안 붙는다(2026-12-30 실측). 저장소의 `_headers` 에 그 주소만 넣었고 ④ 를 해야 실제로 붙는다 — ⑤ 에서 `curl -sI` 로 본다.
+
+   **① ~ ③ 의 기록 — 2026-12-30**(연습본 `302d548` 그대로 · 새 코드 0건): Custom domains 에 더하고 CNAME 을 `staging.shhh-app.pages.dev` 로 바꿨다(프록시 켜짐 · 두 주소 모두 「활성」).
+   처음 네 번은 522 였다가 다섯 번째에 `build` `v11-c058c60c44e6` · `ledgerBound:true` · `abuseReady:false` 로 답했다. 계정 창구는 503 `account_disabled`.
+   `/api/health` 80번을 2초에 몰았더니 200 이 55번 · 429 가 25번, 바로 다음 한 번도 429(`error code: 1015` — Cloudflare 가 막은 것), 12초 뒤 200. 그 직후 화면이 522 를 한 번 냈고, 이어서 화면과 `/api/health` 를 20번씩 부른 것은 전부 200 이었다. 운영 주소는 그대로 200 이다.
    ⚠️ 연습용 설정으로 올린 배포는 전부 이 주소로 화면을 돌려보낸다(`functions/_middleware.js`) — `cf-pages` 가지의 미리보기도 그렇다.
 
 ### 19-3. 연습하면서 재는 값
