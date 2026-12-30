@@ -17,10 +17,12 @@
 import "./_workers-shim.mjs";
 import assert from "node:assert";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import worker, {
   BUILD_HEADER, guardMode, appOrigin, isNavPath, makeState,
 } from "../worker/index.js";
 import { BUILD_ID } from "../worker/build-id.js";
+import { onRequest as door } from "../functions/_middleware.js";
 import { makeD1, makeLedger } from "./_d1.mjs";
 // ⏱ PINNED_CLOCK — 리미터 창(60초) 경계를 넘지 않게 **이 파일 전체**의 시계를 세운다.
 //    한 곳에 두는 이유: 블록마다 세우면 같은 파일의 다른 반복문을 빠뜨린다 — 실제로 여덟 자리를
@@ -286,6 +288,31 @@ const get = (env, url, headers = {}) =>
   // 맞는 호스트 · 현재 빌드 → 자물쇠를 지나 그 뒤 방어로 떨어진다(세션이 없으니 401).
   assert.equal((await call("shhh.example", BUILD_ID)).status, 401,
     t("D6-1: 맞는 호스트인데 계정 API 가 열리지 않는다"));
+}
+
+// ══ D6-2. **연습용 가게의 진짜 설정**으로 서버를 돌린다 ════════════════════
+// 지어낸 설정이 아니라 `wrangler.jsonc` 의 `env.preview.vars` 를 그대로 읽는다. 로그인 회사 값은 없다 —
+// 새 코드를 올린 직후의 모습이고, 절차서 §19-2 의 6번 항목이 적은 기대값의 근거다.
+// ⛔ 장부는 흉내 낸 것이고 Cloudflare 의 속도 제한 · 주소 연결은 여기서 못 잰다 — 429 는 연 직후 그 주소에서 잰다.
+{
+  const cfg = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+  const { TURNSTILE_SECRET, TURNSTILE_SITE_KEY, ...seven } = SECRETS;
+  const env = { ...cfg.env.preview.vars, DB: makeD1(), LEDGER: makeLedger(), ...seven };
+  const home = new URL(env.APP_ORIGIN).host;
+  const call = (host, path) => worker.fetch(new Request(`https://${host}/api${path}`, { headers: { [BUILD_HEADER]: BUILD_ID } }), env);
+  const h = await (await call(home, "/health")).json();
+  assert.deepEqual([h.abuseReady, h.ledgerBound, h.ready, h.signupReady, h.signupEntrance, h.providers], [true, true, false, false, false, []],
+    t("D6-2: 연습용 가게의 상태가 절차서의 기대값과 다르다"));
+  assert.equal((await call(home, "/book")).status, 401, t("D6-2: 연습용 주소에서 계정 창구가 안 열린다"));
+  assert.equal((await call("staging.shhh-app.pages.dev", "/book")).status, 403, t("D6-2: ★ 속도 제한을 비껴 가는 옛 연습용 주소가 열려 있다"));
+  // 서버 앞의 문(`functions/_middleware.js`)은 옛 주소의 읽기 요청을 새 주소로 보내고 쓰기는 서버의 403 에 맡긴다.
+  const at = (host, method) => door({ env, request: new Request(`https://${host}/api/book`, { method }), next: () => "server" });
+  assert.deepEqual([at("staging.shhh-app.pages.dev", "GET").headers.get("Location"), at("staging.shhh-app.pages.dev", "PUT"), at(home, "GET")],
+    [`https://${home}/api/book`, "server", "server"], t("D6-2: 옛 연습용 주소가 새 주소로 안 넘어간다"));
+  assert.equal((await call(new URL(cfg.vars.APP_ORIGIN).host, "/book")).status, 403, t("D6-2: 연습용 서버가 운영 주소로 온 요청에 답한다"));
+  // 로그인 회사 값이 들어와도 새 가입의 입구는 잠겨 있다.
+  const open = await (await worker.fetch(new Request(`https://${home}/api/health`), { ...env, ...SECRETS, ...OAUTH })).json();
+  assert.deepEqual([open.providers.length, open.signupEntrance], [2, false], t("D6-2: ★ 로그인을 켜면 새 가입까지 열린다"));
 }
 
 // ══ D7. 「최상위 이동인가」의 판정은 **경로 하나**가 소유한다 ══════════════

@@ -391,6 +391,8 @@ const OAUTH_RUNBOOK = "docs/OAUTH_REAPPROVAL_RUNBOOK.md";
   assert.deepEqual(pre.d1_databases, stg.d1_databases, t("연습용 가게와 연습용 크론이 다른 장부를 본다"));
   for (const d of pre.d1_databases) assert.ok(/-staging$/.test(d.database_name) && !live.d1_databases.concat(parse(ROOT).d1_databases).some((x) => x.database_id === d.database_id || x.database_name === d.database_name), t(`연습용 설정이 운영 장부를 가리킨다: ${d.database_name}`));
   assert.ok(stg.r2_buckets.every((b) => /-staging$/.test(b.bucket_name)) && /-staging$/.test(stg.name) && pre.kv_namespaces.length === 0, t("연습용 설정이 운영의 보관함 · 이름 · KV 를 쓴다"));
+  // 연습용 주소는 앱의 staging 빌드에 박힌 그 주소 하나다. 운영 도메인 아래라야 속도 제한 규칙이 걸린다.
+  assert.deepEqual([pre.vars.APP_ORIGIN, pre.vars.EDGE_GUARD], ["https://staging.withshhh.com", "waf"], t("연습용 주소나 방어 선언이 정한 것과 다르다"));
   // 연습은 운영과 같은 모양이라야 뜻이 있다 — 다른 것은 이름 · 장부 · 보관함뿐이다.
   const shape = ({ name, d1_databases, r2_buckets, ...c }) => JSON.stringify([c, d1_databases.map((d) => d.binding), r2_buckets.map((b) => b.binding)]);
   assert.equal(shape(stg), shape(live), t("연습용 크론의 설정이 운영 템플릿과 다르다"));

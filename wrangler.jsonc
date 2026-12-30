@@ -81,7 +81,8 @@
   },
   // 연습용 가게(미리보기 배포) — 위의 값을 하나도 물려받지 않게 장부와 변수를 전부 다시 적는다(절차서 §19-2).
   // ⛔ 운영 장부의 번호를 여기 적지 않는다. KV 는 일부러 비웠다 — 새 코드가 안 쓰고, 적으면 운영 것을 가리킨다.
-  // `*.pages.dev` 에는 엣지 방어를 못 걸어 계정 문이 닫혀 있다 — 그것이 의도된 상태다(§19-2 「연습용 가게의 기대값」).
+  // 주소는 우리 도메인 아래 `staging.withshhh.com` 이다(2026-12-27 사용자 결정). 속도 제한 규칙은 도메인 전체의 `/api/` 를 보므로
+  // 이 주소에도 걸려야 한다 — ⛔ **이 설정을 올리기 전에** 그 주소에서 429 를 먼저 잰다(절차서 §19-2 의 6번 항목). 안 걸리면 주소를 닫는다.
   "env": {
     "preview": {
       "d1_databases": [
@@ -89,7 +90,7 @@
         { "binding": "LEDGER", "database_name": "shhh-ledger-order-staging", "database_id": "01e20247-a41d-46fe-a517-c533069c22f5" }
       ],
       "kv_namespaces": [],
-      "vars": { "APP_ORIGIN": "https://staging.shhh-app.pages.dev", "D1_PLAN": "free", "EDGE_GUARD": "none" }
+      "vars": { "APP_ORIGIN": "https://staging.withshhh.com", "D1_PLAN": "free", "EDGE_GUARD": "waf" }
     }
   }
   // 비밀값은 여기 적지 않는다 — `wrangler pages secret put <이름>` 으로 넣는다.

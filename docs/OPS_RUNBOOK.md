@@ -1195,7 +1195,7 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    ✅ 설정은 2026-12-24 에 적었다 — 순서 연습을 마친 한 쌍(`shhh-db-order-staging` · `shhh-ledger-order-staging`)이다. 크론의 연습용 설정은 `worker/cleanup/wrangler.staging.jsonc` 이고 같은 한 쌍을 본다.
 3. 미리보기 비밀값은 **운영과 다른 값**으로 새로 만든다 — **사용자가 직접** `node scripts/staging-secrets.mjs` 를 한 번 친다. 무작위 값 일곱을 만들어
    화면에 안 보이고 미리보기에만 등록한다(이미 있으면 덮어쓰지 않는다 · 도중에 끊겼으면 다시 친다). ⚠️ `wrangler pages secret` 은 `--env preview` 를 빼면 **운영에** 등록한다 — 손으로 칠 때 조심한다.
-   로그인 회사의 값은 넣지 않는다(이 주소에서는 계정 문이 안 열린다).
+   로그인 회사의 값은 이 도구가 다루지 않는다 — 아래 6번 항목의 ⑥ 에서 사용자가 따로 넣는다.
 4. ⚠️ `*.pages.dev` 주소에서는 계정 문이 안 열린다 — 엣지 방어를 걸 수 없는 주소라 코드가 닫는다(§13). 가입을 끝까지 걸어 보려면
    우리 도메인 아래 시험용 주소가 있어야 하고, 제공자 콘솔에 그 주소를 등록하는 일은 **사용자가 직접** 한다.
    **연습용 가게의 기대값** — `ready` 는 언제나 `false` 다. 아래와 **한 칸이라도 다르면** 통과가 아니다(2026-12-24 에 같은 설정과 빈 장부로 이 컴퓨터에서 재 본 값이다 — ✅ 같은 날 원격에서도 모든 칸이 같았다):
@@ -1213,6 +1213,24 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    ⚠️ 무료 요금제의 하루 쓰기 한도(10만 줄)는 **계정 전체가 같이 쓴다** — 지어낸 행은 한 회차에 합쳐 5,000줄까지만 넣고, 넣기 전에
    `npx wrangler d1 info shhh-db` 로 그날 운영이 쓴 양을 본다. 한도는 **인덱스까지 센다**: 4,950줄이 14,850 으로 잡혔고, 표 다시 짜기까지
    하면 그날 이 장부의 합이 24,632 였다(2026-12-24).
+6. **앱이 들어가는 연습용 주소 `staging.withshhh.com` 열기**(2026-12-27 사용자 결정 · ⛔ 아직 안 열었다). ① 과 ④ 는 올리기 직전에 승인을 받는다.
+   위 4 의 기대값 표는 문을 열기 **전**(`staging.shhh-app.pages.dev`)의 것이다.
+
+   | 차례 | 쉬운 말 | 실제로 하는 일 | 여기서 멈추는 때 |
+   |---|---|---|---|
+   | ① | 계정 문이 닫힌 옛 연습본에 새 간판을 단다 | Cloudflare 의 Pages 프로젝트 `shhh-app` → Custom domains 에 `staging.withshhh.com` 을 더하고, DNS 에서 그 이름의 CNAME 대상을 `staging.shhh-app.pages.dev` 로 바꾼다(프록시 켜짐). 새 코드는 아직 안 올린다 | 바꾸기 전에는 운영 판을 가리킬 수 있다 — 운영 코드는 다른 이름으로 온 화면 요청을 `withshhh.com` 으로 돌려보낸다 |
+   | ② | 간판이 연습용 가게를 가리키나 본다 | `curl -s https://staging.withshhh.com/api/health` 의 `build` 가 운영(`https://withshhh.com/api/health`)과 다르고 `ledgerBound` 가 `true` · `abuseReady` 가 `false`(계정 문이 닫혀 있다) | 답이 200 이 아니거나, 운영과 같은 `build` 이거나, `abuseReady` 가 `true` 다 |
+   | ③ | 너무 자주 두드리면 막히나 잰다 | 같은 `/api/health` 에 80번 몰아 보낸 뒤 한 번 더 → 429, 12초 뒤 → 200. 이 429 는 우리 코드가 아니라 그 앞의 Cloudflare 가 낸다 — 그래서 `EDGE_GUARD` 를 선언하지 않은 옛 연습본으로도 잰다(2026-09-04 에 운영도 선언 전에 이렇게 쟀다). 우리 코드는 이 창구를 세지 않는다 | **429 가 안 나온다 → 주소를 바로 닫는다**(Custom domains 에서 지우고 CNAME 도 지운다) |
+   | ④ | 새 코드를 올린다 | 깨끗한 git worktree 에서 빌드한 뒤 `npx wrangler pages deploy dist --project-name shhh-app --branch staging` | `--branch staging` 이 빠졌다 — 빠지면 다른 곳에 올라간다 |
+   | ⑤ | 상태를 본다 | 아래 기대값 | 한 칸이라도 다르다 |
+   | ⑥ | 로그인 회사에 주소를 알린다 | 카카오 `https://staging.withshhh.com/api/cb/kakao` · 네이버 `https://staging.withshhh.com/`. 회사 값 넷(`KAKAO_ID` · `KAKAO_SECRET` · `NAVER_ID` · `NAVER_SECRET`)은 **사용자가 직접** `--env preview` 로 넣는다 | — |
+   | ⑦ | 다 재면 닫는다 | 이 순서로: 본인 계정을 지운다 → 회사 값 넷을 `--env preview` 에서 지우고 두 회사 콘솔에서 연습용 복귀 주소를 지운다(**사용자가 직접**) → Custom domains 와 DNS 에서 이름을 지운다. 설정 파일은 그대로 둔다 — 다시 열 때 쓰고, 그동안 옛 주소로는 계정 창구를 못 쓴다 | Custom domains 목록에 이름이 남아 있거나 `dig +short staging.withshhh.com` 이 빈 줄이 아니다 |
+
+   **⑤ 의 기대값**(로그인 회사 값을 넣기 전 · `scripts/test-deploy-matrix.mjs` D6-2 가 진짜 설정으로 잰다): `abuseReady` · `ledgerBound` 는 `true`, `ready` · `signupReady` · `signupEntrance` 는 `false`,
+   `providers` 는 `[]`. 계정 창구는 로그인하지 않았으니 401, 옛 주소 `staging.shhh-app.pages.dev` 는 출입문(Access)을 지난 뒤 화면과 읽기 요청을 새 주소로 돌려보내고(302), 쓰기 요청은 403 으로 막는다.
+   ⚠️ 이 주소 앞에는 출입문(Access)이 없다 — 주소를 아는 누구나 화면을 연다. 그래서 새 가입은 잠근 채로 두고, 다 재면 닫는다.
+   ⚠️ 검색에 안 걸리게 하는 머리말(`X-Robots-Tag: noindex`)이 우리 주소에도 붙는지는 공식 문서에 없다 — ② 에서 `curl -sI` 로 보고, 없으면 ④ 전에 넣는다.
+   ⚠️ 연습용 설정으로 올린 배포는 전부 이 주소로 화면을 돌려보낸다(`functions/_middleware.js`) — `cf-pages` 가지의 미리보기도 그렇다.
 
 ### 19-3. 연습하면서 재는 값
 

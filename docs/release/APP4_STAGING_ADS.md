@@ -36,8 +36,8 @@
 
 ## 1. 연습용 서버
 - 설정은 이미 있다: `wrangler.jsonc` 의 `env.preview`(연습용 장부 한 쌍) · 비밀값과 순서는 `docs/OPS_RUNBOOK.md`. 새 설정 파일을 하나 더 두지 않는다 — 원본이 둘이 된다.
-- **앱은 아직 그 서버에 못 들어간다.** 연습용 주소는 Cloudflare Access 문 뒤에 있고, 그 문은 사람이 브라우저로 로그인해야 열린다. 그래서 앱의 staging 빌드는 주소가 비어 있다.
-- 여는 방법은 2026-12-27 에 정했다(사용자 결정 「가」): 전용 주소 `staging.withshhh.com`. 좁혀서 여는 조건은 `docs/USER_TODO.md` 의 APP-4 절에 있다. ⛔ 아직 안 열었다.
+- **앱은 아직 그 서버에 못 들어간다.** 옛 주소(`staging.shhh-app.pages.dev`)는 Cloudflare Access 문 뒤에 있어 사람이 브라우저로 로그인해야 열리고, 문이 없는 새 주소는 아직 안 열었다. 2026-12-30 에 앱의 staging 빌드와 서버의 연습용 설정에 새 주소를 적었다 — 주소가 열리기 전에는 연결되지 않는다.
+- 여는 방법은 2026-12-27 에 정했다(사용자 결정 「가」): 전용 주소 `staging.withshhh.com`. 좁혀서 여는 조건은 `docs/USER_TODO.md` 의 APP-4 절, 여는 순서는 `docs/OPS_RUNBOOK.md` §19-2 의 6번 항목에 있다. ⛔ 아직 안 열었다.
 
 ## 2. 광고
 | 무엇 | 지금 값 |
