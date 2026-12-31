@@ -1157,6 +1157,8 @@ function renderPractice() {
       next.textContent = quiz.n + 1 >= quiz.len ? "결과 보기" : "다음";
       next.addEventListener("click", () => { quiz.n++; quiz.n >= quiz.len ? renderPractice() : nextQuestion(); });
       box.appendChild(next);
+      // 손짓이 둘 이상이면 설명이 길어 「다음」이 화면 아래로 밀린다. 보이는 데까지만 올린다.
+      next.scrollIntoView?.({ block: "nearest" });
     });
     box.appendChild(b);
   }
