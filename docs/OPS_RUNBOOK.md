@@ -1213,14 +1213,15 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    ⚠️ 무료 요금제의 하루 쓰기 한도(10만 줄)는 **계정 전체가 같이 쓴다** — 지어낸 행은 한 회차에 합쳐 5,000줄까지만 넣고, 넣기 전에
    `npx wrangler d1 info shhh-db` 로 그날 운영이 쓴 양을 본다. 한도는 **인덱스까지 센다**: 4,950줄이 14,850 으로 잡혔고, 표 다시 짜기까지
    하면 그날 이 장부의 합이 24,632 였다(2026-12-24).
-6. **앱이 들어가는 연습용 주소 `staging.withshhh.com` 열기**(2026-12-27 사용자 결정). ✅ ① ~ ③ 은 2026-12-30 에 승인받고 했다(아래 기록) — ⛔ ④ 부터는 안 했다. ④ 는 올리기 직전에 따로 승인을 받는다.
+6. **앱이 들어가는 연습용 주소 `staging.withshhh.com` 열기**(2026-12-27 사용자 결정). ✅ ① ~ ⑤ 는 2026-12-30 에 승인받고 했다(아래 기록) — ⛔ ⑥ 부터는 안 했다. 새 코드를 다시 올릴 때도 ③-1 을 먼저 보고 따로 승인을 받는다.
    위 4 의 기대값 표는 문을 열기 **전**(`staging.shhh-app.pages.dev`)의 것이다.
 
    | 차례 | 쉬운 말 | 실제로 하는 일 | 여기서 멈추는 때 |
    |---|---|---|---|
-   | ① | 계정 문이 닫힌 옛 연습본에 새 간판을 단다 | Cloudflare 의 Pages 프로젝트 `shhh-app` → Custom domains 에 `staging.withshhh.com` 을 더하고, DNS 에서 그 이름의 CNAME 대상을 `staging.shhh-app.pages.dev` 로 바꾼다(프록시 켜짐). 새 코드는 아직 안 올린다 | 바꾸기 전에는 운영 판을 가리킬 수 있다 — 운영 코드는 다른 이름으로 온 화면 요청을 `withshhh.com` 으로 돌려보낸다 |
+   | ① | 계정 문이 닫힌 옛 연습본에 새 간판을 단다 | Cloudflare 의 Pages 프로젝트 `shhh-app` → Custom domains 에 `staging.withshhh.com` 을 더하고, DNS 에서 그 이름의 CNAME 대상을 `staging.shhh-app.pages.dev` 로 바꾼다(프록시 켜짐). 이 칸에서는 새 코드를 올리지 않는다 | 바꾸기 전에는 운영 판을 가리킬 수 있다 — 운영 코드는 다른 이름으로 온 화면 요청을 `withshhh.com` 으로 돌려보낸다 |
    | ② | 간판이 연습용 가게를 가리키나 본다 | `curl -s https://staging.withshhh.com/api/health` 의 `build` 가 운영(`https://withshhh.com/api/health`)과 다르고 `ledgerBound` 가 `true` · `abuseReady` 가 `false`(계정 문이 닫혀 있다) | 답이 200 이 아니거나, 운영과 같은 `build` 이거나, `abuseReady` 가 `true` 다 |
    | ③ | 너무 자주 두드리면 막히나 잰다 | 같은 `/api/health` 에 80번 몰아 보낸 뒤 한 번 더 → 429, 12초 뒤 → 200. 이 429 는 우리 코드가 아니라 그 앞의 Cloudflare 가 낸다 — 그래서 `EDGE_GUARD` 를 선언하지 않은 옛 연습본으로도 잰다(2026-09-04 에 운영도 선언 전에 이렇게 쟀다). 우리 코드는 이 창구를 세지 않는다 | **429 가 안 나온다 → 주소를 바로 닫는다**(Custom domains 에서 지우고 CNAME 도 지운다) |
+   | ③-1 | 새 코드가 읽을 칸이 연습용 장부에 다 있나 본다 | 지금 떠 있는 판과 올릴 판 사이에 늘어난 공사 파일을 센다: `git diff --name-status <떠 있는 판> <올릴 판> -- migrations migrations-ledger`. 새로 생긴 파일(`A`)만 올린다 — 고쳐진 파일(`M`)은 무엇이 바뀌었는지 보고, 설명 글만 바뀌었으면 다시 올리지 않고 명령이 바뀌었으면 멈춘다. 올릴 것이 있으면 **따로 승인**받아 연습용 장부 둘의 사본을 뜨고(§19-6 의 설정 넷), **첫 파일을 올리기 직전에** 다시 풀어 보고 `go` 가 정확히 1 인지 본다(§19-7). 그다음 본관 → 별관 차례로 파일 하나씩 올리고 확인하며, 다 끝나야 ④ 로 간다. 별관은 이미 지어진 장부라 새 별관 공사도 여기서 올린다. ⚠️ 폴더에 없는 본관 `0010`(§19-8)은 이 명령에 안 잡힌다 — 이 한 쌍에는 2026-12-24 에 이미 했다 | 사본이 안 풀린다 · `go` 가 1 이 아니다 · 칸이나 표의 모양이 공사 파일과 다르다 |
    | ④ | 새 코드를 올린다 | 깨끗한 git worktree 에서 빌드한 뒤 `npx wrangler pages deploy dist --project-name shhh-app --branch staging` | `--branch staging` 이 빠졌다 — 빠지면 다른 곳에 올라간다 |
    | ⑤ | 상태를 본다 | 아래 기대값 | 한 칸이라도 다르다 |
    | ⑥ | 로그인 회사에 주소를 알린다 | 카카오 `https://staging.withshhh.com/api/cb/kakao` · 네이버 `https://staging.withshhh.com/`. 회사 값 넷(`KAKAO_ID` · `KAKAO_SECRET` · `NAVER_ID` · `NAVER_SECRET`)은 **사용자가 직접** `--env preview` 로 넣는다 | — |
@@ -1234,6 +1235,13 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    **① ~ ③ 의 기록 — 2026-12-30**(연습본 `302d548` 그대로 · 새 코드 0건): Custom domains 에 더하고 CNAME 을 `staging.shhh-app.pages.dev` 로 바꿨다(프록시 켜짐 · 두 주소 모두 「활성」).
    처음 네 번은 522 였다가 다섯 번째에 `build` `v11-c058c60c44e6` · `ledgerBound:true` · `abuseReady:false` 로 답했다. 계정 창구는 503 `account_disabled`.
    `/api/health` 80번을 2초에 몰았더니 200 이 55번 · 429 가 25번, 바로 다음 한 번도 429(`error code: 1015` — Cloudflare 가 막은 것), 12초 뒤 200. 그 직후 화면이 522 를 한 번 냈고, 이어서 화면과 `/api/health` 를 20번씩 부른 것은 전부 200 이었다. 운영 주소는 그대로 200 이다.
+
+   **③-1 ~ ⑤ 의 기록 — 2026-12-30**(`302d548` → `c85e8ac` · 배포 `136420e9` · 사용자 승인 「네, 진행해 주세요」): 순서표에 ③-1 이 없어서 하마터면 공사 없이 올릴 뻔했다 — 그대로 ⑥ 까지 갔으면 기존 회원의 로그인이 실패했을 것이다.
+   사본 `5dd1c0a3…` 은 `ready` · `verified` · `go` 1. 본관 `0013` 뒤 회원 3줄 그대로 · `blocked_at` 0줄, 별관 `0010` 뒤 `daily_counts` 의 칸 넷과 기본키 셋이 공사 파일과 같다. 셔터 번호는 13 → 15 로 두 장부가 함께 올랐고 `open` · `synced:true`.
+   올린 뒤 ⑤ 의 칸이 전부 같았다. `cleanupStale` 은 `true`(크론을 지워 둔 까닭 · 위 4) · `cleanupAlert` 는 `false`. 첫 화면과 `/js/app.js` 에 `X-Robots-Tag: noindex` 가 붙었고 운영 첫 화면에는 없다(다른 파일은 안 봤다). 80번에 200 이 50 · 429 가 30, 바로 다음 한 번도 429(`error code: 1015`), 12초 뒤 200.
+   옛 주소와 배포 고유 주소(`136420e9.shhh-app.pages.dev`)는 둘 다 출입문(Access) 로그인으로 간다(302) — 그 안쪽의 돌려보내기와 쓰기 막기는 이번에 원격에서 안 쟀다. 운영은 앞뒤로 `v11-102692236214` 그대로다. 배포 직후 답 하나가 옛 판에서 왔고 12초 뒤부터는 전부 새 판이었다.
+   문제가 나면 옛 연습본 `302d548` 로 코드만 되돌린다 — 새 칸과 표를 읽지 않고 계정 문이 닫힌다(코드로 확인 · 실제로 되돌려 보지는 않았다). 공사는 되돌리지 않는다.
+
    ⚠️ 연습용 설정으로 올린 배포는 전부 이 주소로 화면을 돌려보낸다(`functions/_middleware.js`) — `cf-pages` 가지의 미리보기도 그렇다.
 
 ### 19-3. 연습하면서 재는 값
