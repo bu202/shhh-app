@@ -668,7 +668,8 @@ async function main() {
     }
     refreshStash();
   };
-  addEventListener("hashchange", openHash);
+  // 뒤로 가기로 돌아온 옛 주소의 링크는 다시 열지 않는다 — 다시 열면 그 화면에 붙잡혀 못 나간다.
+  addEventListener("hashchange", () => { if (!history.state) openHash(); });
   openHash();
 
   // 로그인 동기화는 **여기서** 시작한다. 사전이 서기 전에 서버 단어장을 받으면
@@ -871,7 +872,7 @@ function mergeFromHash() {
   // 게이트가 막으면 **해시를 그대로 둔다** — 지워버리면 로그인하고 돌아왔을 때
   // 링크로 받은 단어가 조용히 사라진다(예전에 실제로 그랬다).
   if (!mayAddToBook()) return 0;
-  history.replaceState(null, "", location.pathname); // 새로고침해도 다시 합쳐지지 않게
+  history.replaceState(history.state, "", location.pathname); // 새로고침해도 다시 합쳐지지 않게
   let added = 0;
   try {
     for (const w of decodeBook(m[1])) {
@@ -1274,7 +1275,8 @@ function setupTabs() {
   let here = "home";   // 지금 화면. 헤더의 ‹ 가 어디로 돌아갈지 정하는 데만 쓴다.
   // 뒤로 가기가 바로 전 화면으로 가게 발자국을 남긴다. `back` 은 뒤로 가기가 부른 것 — 또 남기면 못 나간다.
   const go = (name, back) => {
-    if (!back && name !== here) history.pushState({ screen: name, from: here }, "");
+    // 이름표가 없는 자리는 방금 연 링크다 — 새 발자국을 더하지 않고 그 자리에 이름표를 붙인다.
+    if (!back && name !== here) history[history.state ? "pushState" : "replaceState"]({ screen: name, from: here }, "");
     here = name;
     // 사전을 떠나면 키보드를 내린다. 안 내리면 폰에서 화면이 밀린 채로 다음 화면이 뜬다.
     if (name !== "dict") document.getElementById("input").blur();
@@ -1310,7 +1312,8 @@ function setupTabs() {
     if (history.state?.from === to) history.back(); else go(to);
   });
   addEventListener("popstate", (e) => {
-    const to = e.state?.screen || "home";
+    if (!e.state) return;                 // 앱을 연 채 링크를 눌렀다. 화면은 hashchange 가 옮긴다
+    const to = e.state.screen || "home";
     // 겹쳐 뜬 창이 있으면 창만 닫고 화면은 그대로 둔다(걷어 낸 발자국은 다시 남긴다).
     // 닫는 단추가 없는 창(처음 온 사람의 첫 문)에서는 붙잡지 않는다 — 붙잡으면 영영 못 나간다.
     const shut = document.querySelector("dialog[open] [data-dismiss], #gate:not([hidden]) [data-dismiss], #intro:not([hidden]) [data-dismiss]");
@@ -1318,6 +1321,8 @@ function setupTabs() {
     // 로그아웃한 뒤의 계정 화면은 비어 있다. 빈 화면 대신 마이로 간다.
     go(to === "account" && !document.getElementById("account").childElementCount ? "me" : to, true);
   });
+  // 첫 자리에도 이름표를 붙인다. 그래야 이름표 없는 자리가 「방금 연 링크」만 뜻한다.
+  history.replaceState({ screen: "home" }, "");
   GO = go;
   return go;
 }

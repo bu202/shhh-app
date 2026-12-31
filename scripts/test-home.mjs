@@ -88,6 +88,7 @@ assert.deepEqual(css.match(/font-size: (?:\d|1[01])(?:\.\d+)?px/g), null, "12px 
   globalThis.setInterval = () => 0;                   // 움직이는 그림의 시계. 켜 두면 시험이 안 끝난다
   const step = (n) => { at += n; on.popstate({ state: trail[at].state }); };
   globalThis.history = { get state() { return trail[at].state; }, back: () => step(-1),
+    replaceState: (state) => { trail[at].state = state; },
     pushState: (state) => { trail.length = ++at; trail.push({ state }); } };
   const words = ["감사합니다", "먹다", "학교", "커피"];
   const N = loadApp("setupTabs, loadDictionary, buildIndex, startQuiz, quizGoing, getQuiz: () => quiz, dropWord: () => BOOK.pop()",
@@ -104,6 +105,12 @@ assert.deepEqual(css.match(/font-size: (?:\d|1[01])(?:\.\d+)?px/g), null, "12px 
   let closed = 0; shut = { click() { closed++; shut = null; } };
   const was = at; step(-1); assert.equal(closed, 1); assert.equal(title(), "연습", "창만 닫아야 하는데 화면까지 옮겼다"); assert.equal(at, was);
   go("dict"); go("quiz"); assert.equal(N.getQuiz(), round, "다녀왔더니 풀던 문제가 처음부터 다시 시작됐다");
+  // 앱을 연 채 누른 링크 — 자리는 하나만 늘고, 뒤로 누르면 누르기 전 화면이다.
+  go("book"); trail.length = ++at; trail.push({ state: null }); on.popstate({ state: null }); assert.equal(title(), "우리 단어장");
+  const link = at; go("dict"); assert.equal(at, link, "링크 하나에 발자국이 둘 남았다"); step(-1); assert.equal(title(), "우리 단어장");
+  // 주소를 고칠 때 발자국에 적은 화면 이름을 지우면, 돌아왔을 때 그 화면이 아니라 홈으로 간다.
+  for (const f of ["app", "auth", "friends"])
+    assert.ok(!/replaceState\(null/.test(readFileSync(new URL(`../js/${f}.js`, import.meta.url), "utf8")), `${f}.js 가 발자국의 화면 이름을 지운다`);
   N.dropWord(); go("dict"); go("quiz"); assert.notEqual(N.getQuiz(), round, "단어장이 바뀌었는데 옛 문제를 이어 갔다");
 }
 

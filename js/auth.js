@@ -844,7 +844,7 @@ if (typeof document !== "undefined") {
     const nextHash = hm ? "" : hash;
     let nextSearch = location.search;
     if (hasQ) { q.delete("code"); q.delete("state"); const r = q.toString(); nextSearch = r ? "?" + r : ""; }
-    history.replaceState(null, "", location.pathname + nextSearch + nextHash);
+    history.replaceState(history.state, "", location.pathname + nextSearch + nextHash);
 
     if (status) return { kind: "hash", status, via, n, isNew };
     if (code && state) return { kind: "code", code, state };

@@ -176,7 +176,7 @@ if (typeof document !== "undefined") {
       toast("친구를 추가하려면 로그인이 필요해요");
       return;
     }
-    history.replaceState(null, "", location.pathname + location.search); // 새로고침마다 다시 보내지 않게
+    history.replaceState(history.state, "", location.pathname + location.search); // 새로고침마다 다시 보내지 않게
     const res = await apiAddFriend(m[1]);
     // 서버가 왜 안 됐는지 말해 줬으면 그 말을 그대로 쓴다(이미 친구다·없는 코드다 등).
     if (!res.ok) return toast(res.data?.error || (res.kind === "network" || res.kind === "timeout"
