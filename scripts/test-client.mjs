@@ -218,6 +218,8 @@ async function boot(o = {}) {
   return c;
 }
 
+// 홈의 카드가 가운데서 잘리던 자리(2026-12-31). 다른 화면에 있는 동안 계정 상태가 바뀌어도
+// 숨겨 둔 단어장 칸이 켜지면 안 된다. 재는 곳은 아래 「홈에 있는 동안」 시험이다.
 // 친구 목록 화면을 실제 경로로 연다: 「우리」 화면의 갈래 버튼을 누른다.
 const openFriends = (c) => { c.segs[1].click(); return c.document.getElementById("friends"); };
 
@@ -1052,6 +1054,19 @@ await T("친구 데이터 적재 후 503: 이전 친구·초대 동작이 남지
   const txt = allText(friBox(c));
   assert.ok(!txt.includes("친구1"), "503 뒤에도 앞서 받은 친구 목록이 화면에 남아 있다");
   assert.ok(txt.includes(DOWN), "503 뒤에 점검 안내가 없다");
+});
+
+await T("홈에 있는 동안 계정 상태가 바뀌어도 단어장 칸이 켜지지 않는다", async () => {
+  const c = loadClient({ store: {}, routes: routes503 });
+  const wordbook = c.document.getElementById("wordbook");
+  c.HOOKS.screenShown("home");
+  wordbook.hidden = true;
+  for (const fn of c.HOOKS.ready) await fn();
+  await tick(12);
+  assert.equal(wordbook.hidden, true, "홈인데 단어장 칸이 켜졌다 — 두 화면이 한 자리를 나눠 갖는다");
+  assert.equal(c.document.getElementById("share-btn").hidden, true, "홈에 있는 동안 초대 단추가 안 잠겼다");
+  c.HOOKS.screenShown("book");
+  assert.equal(wordbook.hidden, false, "단어장을 열었는데 단어장 칸이 안 보인다");
 });
 
 // 7. readiness 가 false 면 가입·로그인 **시작 API 를 부르지 않는다**

@@ -14,7 +14,8 @@
 </head>
 <body>
   <!-- 마스코트 원본. 쓰는 곳에선 <use href="#mascot"> 로 부른다(안내문·헤더 두 곳). -->
-  <svg hidden aria-hidden="true"><symbol id="mascot" viewBox="0 0 100 100">
+  <svg hidden aria-hidden="true">
+  <symbol id="mascot" viewBox="0 0 100 100">
     <circle cx="50" cy="46" r="33" fill="#FFE3D5"/>
     <circle cx="37" cy="40" r="4" fill="#241C1A"/><circle cx="63" cy="40" r="4" fill="#241C1A"/>
     <ellipse cx="28" cy="52" rx="6.5" ry="4" fill="#FF6B5B" opacity=".4"/>
@@ -23,7 +24,17 @@
       <rect x="45" y="44" width="11" height="27" rx="5.5" fill="#FFF7F0" stroke="#241C1A" stroke-width="3.2"/>
       <rect x="29" y="64" width="33" height="22" rx="11" fill="#FFF7F0" stroke="#241C1A" stroke-width="3.2"/>
     </g>
-  </symbol></svg>
+  </symbol>
+    <!-- 선 그림 아이콘. 앱(`shhh-mobile`)의 메뉴와 같은 뜻의 모양이다. 색과 굵기는 css 의 `.ic` 가 정한다. -->
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8.5a.5.5 0 0 1-.5.5H15v-6H9v6H4.5a.5.5 0 0 1-.5-.5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20.5 20.5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 20S4 15.2 4 9.4A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.4C20 15.2 12 20 12 20z"/></symbol>
+    <symbol id="i-quiz" viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="13" height="13" rx="2"/><path d="M7.5 6.5v-2a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-3M7 13l2.3 2.3L13.5 11"/></symbol>
+    <symbol id="i-me" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c.6-4 3.6-6 7.5-6s6.9 2 7.5 6"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.3"/><circle cx="12" cy="12" r="2.3"/><path stroke-width="3" d="M18.3 12.0L20.8 12.0M16.5 16.5L18.2 18.2M12.0 18.3L12.0 20.8M7.5 16.5L5.8 18.2M5.7 12.0L3.2 12.0M7.5 7.5L5.8 5.8M12.0 5.7L12.0 3.2M16.5 7.5L18.2 5.8"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  </svg>
 
   <!-- 로그인 게이트. 안쪽은 js/auth.js 가 그린다 — 로그인 버튼을 두 곳에 베끼지 않으려고.
        안내문(#intro)보다 위에 뜬다: 로그인 → 안내문 → 앱 순서가 되도록. -->
@@ -34,35 +45,24 @@
     <section class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title">
       <div class="intro-top">
         <svg class="mascot sm" viewBox="0 0 100 100" aria-hidden="true"><use href="#mascot"/></svg>
-        <button id="intro-close" class="intro-x" aria-label="안내문 닫기">✕</button>
+        <button id="intro-close" class="intro-x" aria-label="안내문 닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="intro-h">
         <b id="intro-title">수어는 한국어를<br>손으로 옮긴 게 아닙니다</b>
         <span>농인이 쓰는, 문법이 따로 있는 언어예요.<br>시작하기 전에 다섯 가지만 알아두세요.</span>
       </div>
-      <div class="intro-body">
-        <div class="rule a">
-          <div class="t">어미가 변하지 않아요</div>
-          <div class="d">한국어는 말끝이 계속 바뀌지만 수어는 하나입니다.
-            <span class="eg">보고싶다 · 보고싶어 · 보고싶었어 → 전부 같은 수어</span></div>
-        </div>
-        <div class="rule b">
-          <div class="t">조사가 없어요</div>
-          <div class="d">'이/가', '을/를'에 해당하는 손짓이 없습니다. 독자적인 기호가 있는 건 '부터'와 '와/과' 정도예요.</div>
-        </div>
-        <div class="rule c">
-          <div class="t">표정과 고개가 문법이에요</div>
-          <div class="d">눈썹을 올리면 질문이 되고, 고개를 저으면 부정이 됩니다. 손만 봐서는 문장이 끝나지 않아요.</div>
-        </div>
-        <div class="rule a">
-          <div class="t">시제는 동사 뒤에 붙여요</div>
-          <div class="d">'마침'·'중'·'계획'을 동사 뒤에 붙여 과거·현재·미래를 나타냅니다.</div>
-        </div>
-        <div class="rule n">
-          <div class="t">shhh!는 '단어'를 가르쳐요</div>
-          <div class="d">문장은 어순과 표정이 달라서, 단어를 이어 붙인다고 수어 문장이 되지는 않아요.</div>
-        </div>
-      </div>
+      <ol class="intro-body rules">
+        <li><b>어미가 변하지 않아요</b>
+          <p>한국어는 말끝이 계속 바뀌지만 수어는 하나입니다.<br>보고싶다 · 보고싶어 · 보고싶었어 → 전부 같은 수어</p></li>
+        <li><b>조사가 없어요</b>
+          <p>'이/가', '을/를'에 해당하는 손짓이 없습니다. 독자적인 기호가 있는 건 '부터'와 '와/과' 정도예요.</p></li>
+        <li><b>표정과 고개가 문법이에요</b>
+          <p>눈썹을 올리면 질문이 되고, 고개를 저으면 부정이 됩니다. 손만 봐서는 문장이 끝나지 않아요.</p></li>
+        <li><b>시제는 동사 뒤에 붙여요</b>
+          <p>'마침'·'중'·'계획'을 동사 뒤에 붙여 과거·현재·미래를 나타냅니다.</p></li>
+        <li><b>shhh!는 '단어'를 가르쳐요</b>
+          <p>문장은 어순과 표정이 달라서, 단어를 이어 붙인다고 수어 문장이 되지는 않아요.</p></li>
+      </ol>
       <div class="intro-foot">
         <button id="intro-ok" class="btn-primary">알겠어요, 시작할게요</button>
         <button id="intro-mute" class="btn-ghost">오늘 그만 보기</button>
@@ -73,11 +73,11 @@
   <main class="app">
     <header class="topbar">
       <!-- 설정 화면에선 마스코트 자리에 뒤로가기가 선다. 탭이 없는 화면이라 나가는 길이 필요하다. -->
-      <button id="back" class="icon-btn" hidden aria-label="뒤로">‹</button>
+      <button id="back" class="icon-btn" hidden aria-label="뒤로"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg></button>
       <svg class="mascot" viewBox="0 0 100 100" aria-hidden="true"><use href="#mascot"/></svg>
       <h1 id="screen-title">shhh!<small id="screen-sub">소리 없이 말하는 법</small></h1>
       <!-- 마이 화면에서만 보인다. 화면마다 뜨면 어디서 눌러도 같은 데로 가는 줄 알게 된다. -->
-      <button id="gear" class="icon-btn right" hidden aria-label="설정">⚙</button>
+      <button id="gear" class="icon-btn right" hidden aria-label="설정"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear"/></svg></button>
     </header>
 
     <!-- ── 홈 (첫 화면) ── -->
@@ -87,7 +87,7 @@
     <div class="io" data-screen="dict" hidden>
       <label class="visually-hidden" for="input">찾을 말</label>
       <div class="search">
-        <span aria-hidden="true">🔍</span>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg>
         <input id="input" type="search" autocomplete="off" placeholder="찾을 말을 입력하세요" />
       </div>
     </div>
@@ -102,15 +102,15 @@
     </div>
 
     <!-- ── 우리 단어장 ── 내 것과 친구 것을 가른다. 섞어 두면 어느 게 내가 담은 건지 모른다. -->
-    <div class="segbar" data-screen="book" hidden role="tablist" aria-label="단어장">
-      <button class="seg on" data-book="mine" role="tab" aria-selected="true">내 단어장</button>
-      <button class="seg" data-book="friends" role="tab" aria-selected="false">친구<i id="fr-badge" class="badge" role="img" aria-label="새 친구 요청" hidden></i></button>
+    <div class="segbar" data-screen="book" hidden role="group" aria-label="단어장">
+      <button class="seg on" data-book="mine" aria-pressed="true">내 단어장</button>
+      <button class="seg" data-book="friends" aria-pressed="false">친구<i id="fr-badge" class="badge" role="img" aria-label="새 친구 요청" hidden></i></button>
     </div>
     <section id="wordbook" class="result" data-screen="book" hidden></section>
     <!-- 단어장 비우기는 여기에 둔다. 지우는 일은 지울 것이 보이는 화면에서 해야 한다 —
          설정 안에 숨겨 두면 무엇이 지워지는지 못 보고 누르게 된다. -->
     <div class="io" id="book-actions" data-screen="book" hidden>
-      <button id="share-btn" class="btn-primary">🔗 친구 초대 링크 보내기</button>
+      <button id="share-btn" class="btn-primary">친구 초대 링크 보내기</button>
       <button id="empty-btn" class="btn-ghost danger" hidden>단어장 비우기</button>
     </div>
     <!-- 친구 목록. 위 토글이 켜면 보인다(화면 전환이 아니라 같은 화면 안의 갈래다). -->
@@ -120,7 +120,7 @@
     <dialog id="fr-book" class="sheet" aria-labelledby="fr-book-title">
       <div class="sheet-top">
         <b id="fr-book-title"></b>
-        <button id="fr-book-close" class="intro-x" aria-label="닫기">✕</button>
+        <button id="fr-book-close" class="intro-x" aria-label="닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div id="fr-book-body" class="sheet-body"></div>
     </dialog>
@@ -140,17 +140,17 @@
       한국수어 · <a href="https://sldict.korean.go.kr" target="_blank" rel="noopener">국립국어원 한국수어사전</a><br>
       지화 이미지 <a href="https://commons.wikimedia.org/wiki/Category:Korean_manual_alphabet" target="_blank" rel="noopener">Wikimedia</a>
       <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a><br>
-      <a href="privacy.html">개인정보처리방침</a>
+      <a href="privacy.html">개인정보처리방침</a> · <a href="policies/">이용약관</a>
     </footer>
 
     <nav class="tabs" aria-label="화면">
-      <button class="tab on" data-go="home" aria-selected="true"><i>🏠</i>홈</button>
-      <button class="tab" data-go="dict" aria-selected="false"><i>🔤</i>사전</button>
+      <button class="tab on" data-go="home" aria-current="page"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-home"/></svg>홈</button>
+      <button class="tab" data-go="dict"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg>사전</button>
       <!-- 빨간 점이 여기에도 있어야 한다. 안쪽 세그먼트에만 있으면 「우리」를 열어야 보이는데,
            그건 이미 알고 들어간 사람만 보는 것이라 알림 노릇을 못 한다(2026-08-12 시뮬레이션). -->
-      <button class="tab" data-go="book" aria-selected="false"><i>💌</i>우리<b id="fr-tab-badge" class="badge on-tab" role="img" aria-label="새 친구 요청" hidden></b></button>
-      <button class="tab" data-go="quiz" aria-selected="false"><i>🎯</i>연습</button>
-      <button class="tab" data-go="me" aria-selected="false"><i>🙂</i>마이</button>
+      <button class="tab" data-go="book"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-book"/></svg>우리<b id="fr-tab-badge" class="badge on-tab" role="img" aria-label="새 친구 요청" hidden></b></button>
+      <button class="tab" data-go="quiz"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-quiz"/></svg>연습</button>
+      <button class="tab" data-go="me"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-me"/></svg>마이</button>
     </nav>
   </main>
   <!-- 순서가 중요하다. auth.js 는 app.js 의 onAppReady/onBookChanged 에 붙고,

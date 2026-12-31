@@ -330,6 +330,9 @@ function decomposeToJamo(text) {
 let playTimers = [];
 function stopPlayers() { playTimers.forEach(clearInterval); playTimers = []; }
 
+// 선 그림 아이콘. 그림 원본은 index.html 의 `<symbol id="i-…">` 다. 이름은 우리가 적은 글자만 온다.
+const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
 // 카드 DOM 생성(textContent로 XSS 안전, 플레이어 인라인 연결).
 // mean 은 이 손짓이 나타내는 말들(선택). 단어와 손모양 설명 **사이**에 둔다 — 사용자가 확인하고
 // 싶은 건 "내가 친 말이 그 말이 맞나"라서, 손을 어떻게 움직이는지보다 먼저 읽혀야 한다.
@@ -615,7 +618,8 @@ async function main() {
     DICT = await loadDictionary();
     buildIndex(DICT);
     await Promise.all([loadCompounds(), loadDaily(), loadMeanings()]);
-    DICT_SUB = DICT.length.toLocaleString() + "개 단어를 손으로";
+    // **그림이 있는 것만** 센다. 전체 수를 적으면 전부 손모양 그림이 있는 줄 안다.
+    DICT_SUB = `그림으로 보는 수어 ${DICT.filter((e) => e.media?.src?.length).length.toLocaleString()}개`;
     document.getElementById("screen-sub").textContent = DICT_SUB;
     status.textContent = "";
   } catch (e) {
@@ -623,6 +627,7 @@ async function main() {
     return;
   }
   setupIntro();
+  setupLayers();
 
   const input = document.getElementById("input");
   const run = () => renderResults(matchSentence(input.value));
@@ -913,7 +918,7 @@ function renderWordbook() {
 
     const del = document.createElement("button");
     del.className = "chk"; del.type = "button";
-    del.setAttribute("aria-label", (it ? it.label : bare(w)) + " 빼기"); del.textContent = "✕";
+    del.setAttribute("aria-label", (it ? it.label : bare(w)) + " 빼기"); del.innerHTML = icon("close");
     del.addEventListener("click", () => {
       BOOK = BOOK.filter((x) => x !== w); saveBook(); renderWordbook(); refreshStash();
     });
@@ -953,13 +958,11 @@ function upsell() {
   // 단위를 '단어'라고 쓰면 안 된다 — 세는 건 손짓이라, 합성 3단어를 담은 사람에게 "5개까지"가
   // 거짓말이 된다(단어 3개인데 이미 막힘). 담기 문구도 같은 단위를 쓴다.
   t.className = "t"; t.textContent = `무료로는 손짓 ${FREE_LIMIT}개까지 담을 수 있어요`;
-  const s = document.createElement("p");
-  s.className = "s"; s.textContent = "둘 중 한 명만 프로면 둘 다 무제한이에요";
   const b = document.createElement("button");
   // 가격이 없으면 값을 부르지 않는다 — 결제가 붙기 전까지 PRO_PRICE 는 빈 문자열이다.
   b.className = "btn-primary sm"; b.textContent = PRO_PRICE || "더 담을 수 있게 알림 받기";
   b.addEventListener("click", async () => { if (await requestPro()) { renderWordbook(); refreshStash(); } });
-  lock.append(t, s, b);
+  lock.append(t, b);
   return lock;
 }
 
@@ -1080,7 +1083,7 @@ function renderPractice() {
   }
   if (quiz.n >= quiz.len) {
     const done = document.createElement("div");
-    done.className = "note";
+    done.className = "note good";
     done.innerHTML = `<b>${quiz.len}문제 끝!</b>${quiz.ok}개 맞혔어요.`;
     const again = document.createElement("button");
     again.className = "btn-primary"; again.textContent = "한 번 더";
@@ -1113,7 +1116,7 @@ function renderPractice() {
   it.entries.forEach((e, n) => {
     const cell = document.createElement("div");
     const img = document.createElement("img");
-    img.className = "frame"; img.alt = "수형";
+    img.className = "frame"; img.alt = "문제의 손모양 그림";
     cell.appendChild(img);
     if (multi) { const no = document.createElement("span"); no.textContent = "①②③④⑤"[n]; cell.appendChild(no); }
     strip.appendChild(cell);
@@ -1142,7 +1145,8 @@ function renderPractice() {
       if (!right) btns.get(quiz.q.answer)?.classList.add("right");
 
       const fb = document.createElement("div");
-      fb.className = "note" + (right ? "" : " bad");
+      fb.className = "note " + (right ? "good" : "bad");
+      fb.setAttribute("role", "status");   // 색만으로 맞고 틀림을 알리지 않는다 — 화면을 읽어 주는 도구에도 말한다
       fb.innerHTML = right
         ? "<b>잘했어요!</b>" + desc
         : `<b>아쉬워요 — 정답은 '${esc(bare(quiz.q.answer))}'</b>` + desc;
@@ -1208,7 +1212,7 @@ function renderHome() {
   const e = todaysWord(DICT, today());
   if (e) {
     const head = document.createElement("p");
-    head.className = "note";
+    head.className = "today";
     const b = document.createElement("b");
     b.textContent = "오늘의 수어";
     head.append(b, "매일 하나씩 바뀌어요.");
@@ -1233,7 +1237,7 @@ function showWord(w) {
 // ══ 화면 전환 ════════════════════════════════════════════════════════
 let GO = () => {}; // setupTabs 가 채운다. 홈 카드에서 화면을 옮길 때 쓴다.
 const SCREEN_TITLE = {
-  home: ["shhh!", () => "수어로 비밀 얘기하기"],
+  home: ["shhh!", () => "함께 배우는 한국수어"],
   dict: ["사전", () => DICT_SUB],
   book: ["우리 단어장", () => ""],
   quiz: ["연습", () => "손모양 보고 뜻 맞히기"],
@@ -1262,7 +1266,7 @@ function setupTabs() {
     tabs.forEach((t) => {
       const on = t.dataset.go === tabName;
       t.classList.toggle("on", on);
-      t.setAttribute("aria-selected", String(on));
+      if (on) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
     });
     document.getElementById("gear").hidden = name !== "me";
     document.getElementById("back").hidden = !BACK_TO[name];
@@ -1287,6 +1291,29 @@ function setupTabs() {
   return go;
 }
 
+// --- 화면을 덮는 창(로그인 게이트 · 안내문) ---
+// 창이 떠 있는 동안 뒤 화면은 `inert` 다 — 안 그러면 키보드의 Tab 이 안 보이는 뒤 단추로 간다.
+// 여는 자리와 닫는 자리가 여러 곳이라 `hidden` 이 바뀌는 것을 본다. 게이트는 **열린 채로** 로그인 · 가입
+// 화면으로 갈아 끼워지므로 안의 내용이 바뀌는 것도 본다 — 안 보면 키보드 자리가 지워진 단추에 남는다.
+function setupLayers() {
+  if (typeof MutationObserver === "undefined") return;
+  const main = document.querySelector("main.app"), layers = ["gate", "intro"].map((id) => document.getElementById(id));
+  let back = null;                                   // 창이 뜨기 전에 있던 자리. 닫으면 돌려놓는다
+  const sync = () => {
+    const top = layers.find((l) => !l.hidden);
+    if (top && !main.inert) back = document.activeElement;
+    main.inert = !!top;
+    if (top && !top.contains(document.activeElement)) {
+      const box = top.querySelector("[role=dialog]");
+      if (box) { box.tabIndex = -1; box.focus({ preventScroll: true }); }
+    }
+    if (!top && back) { back.focus?.({ preventScroll: true }); back = null; }
+  };
+  const seen = new MutationObserver(sync);
+  layers.forEach((l) => seen.observe(l, { attributes: true, attributeFilter: ["hidden"], childList: true }));
+  sync();
+}
+
 // --- 첫 실행 안내문 ---
 // 나가는 길은 둘: ✕(이번만 닫기) / "오늘 그만 보기"(오늘 날짜 기록 → 내일 다시 뜸).
 // ponytail: 날짜 문자열 하나로 끝. "다시 보지 않기"는 안 만든다 — 수어 문법은 한 번 봐서 안 외워진다.
@@ -1297,6 +1324,7 @@ function setupIntro() {
   box.hidden = false;
 
   const close = () => { box.hidden = true; };
+  box.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
   document.getElementById("intro-close").addEventListener("click", close);
   document.getElementById("intro-ok").addEventListener("click", close);
   document.getElementById("intro-mute").addEventListener("click", () => {

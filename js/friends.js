@@ -23,6 +23,7 @@ if (typeof document !== "undefined") {
   // ── 갈래 전환 ──
   // 화면(data-screen)을 새로 만들지 않은 이유: 둘 다 "단어장"이고 하단 탭도 하나다.
   // 화면을 가르면 탭이 어디를 가리켜야 하는지가 애매해진다.
+  const lockShare = () => { el("share-btn").hidden = !authToken() || accountDown() || buildStale(); };
   function applyView() {
     const friends = VIEW === "friends";
     el("wordbook").hidden = friends;
@@ -38,11 +39,11 @@ if (typeof document !== "undefined") {
     //    조건은 js/auth.js 의 `accountReady()` 와 같다: **표시가 있고 서버가 열려 있을 때만.**
     //    ⚠️ **세대 대조도 같은 조건이다**(2026-08-26). 옛 화면이 새 서버에 초대 코드 생성을
     //       보내면 계약이 안 맞는다 — 판정은 `js/authApi.js` 가 소유하고 여기서는 읽기만 한다.
-    el("share-btn").hidden = !authToken() || accountDown() || buildStale();
+    lockShare();
     for (const b of document.querySelectorAll(".seg[data-book]")) {
       const on = b.dataset.book === VIEW;
       b.classList.toggle("on", on);
-      b.setAttribute("aria-selected", String(on));
+      b.setAttribute("aria-pressed", String(on));
     }
     if (friends) renderFriends();
   }
@@ -52,13 +53,18 @@ if (typeof document !== "undefined") {
   }
 
   // 계정 기능이 닫히거나 돌아오면 그 자리에서 갈래를 다시 그린다 — 되돌아올 수 있어야 한다.
-  onAccountState(() => applyView());
+  // ⚠️ **다른 화면에 있으면 갈래는 건드리지 않는다.** 숨겨 둔 `#wordbook` 이 켜져 화면을 반씩 나눠 갖는다 —
+  //    홈의 오늘의 수어 카드가 가운데서 잘리던 까닭이다(2026-12-31). 단어장을 열 때 아래가 다시 부른다.
+  //    초대 단추를 잠그는 일은 어느 화면에서든 그 자리에서 한다.
+  let away = false;
+  onAccountState(() => (away ? lockShare() : applyView()));
 
   // 단어장 화면을 다시 열 때마다 갈래를 되살린다. app.js 의 go() 가 renderWordbook 을 부르면서
   // #wordbook 을 채우는데, 친구 갈래에 있었다면 그게 다시 보이면 안 된다.
   // 단어장 화면에서만 다시 부른다. 화면이 바뀔 때마다 부르면 탭을 누를 때마다 서버를 때린다.
   onScreenShown((name) => {
-    if (name !== "book") return;
+    away = name !== "book";
+    if (away) return;
     applyView();
     if (authToken()) refreshBadge();
   });
@@ -256,7 +262,7 @@ if (typeof document !== "undefined") {
 
     const invite = document.createElement("button");
     invite.className = "btn-primary"; invite.type = "button";
-    invite.textContent = "🔗 친구 초대 링크 보내기";
+    invite.textContent = "친구 초대 링크 보내기";
     invite.addEventListener("click", () => el("share-btn").click()); // 만드는 자리는 한 곳(app.js)
     box.appendChild(invite);
 

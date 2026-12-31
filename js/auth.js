@@ -668,10 +668,14 @@ if (typeof document !== "undefined") {
 
   function openGate(reason) {
     const { box, intro, introWasOpen } = gateBox();
-    const foot = gateCard(box, reason || "쉿! 우리만 알 수 있는<br>언어로 얘기해요");
+    const foot = gateCard(box, reason || "소리 없이 통하는 말,<br>한국수어를 함께 배워요");
+
+    // 가입이 잠겨 있는 동안은 **지금 되는 일**이 큰 단추다. 큰 단추가 「가입 준비 중」이면 처음 온 사람이
+    // 못 쓰는 앱인 줄 알고 나간다. 가입 화면이 열리는 날 순서를 되돌린다.
+    peekButton(foot, intro, introWasOpen, box).className = "btn-primary";
 
     const join = document.createElement("button");
-    join.type = "button"; join.className = "btn-primary";
+    join.type = "button"; join.className = "btn-ghost";
     join.textContent = "가입 준비 중";
     join.addEventListener("click", () => openSignup());
     foot.appendChild(join);
@@ -682,7 +686,6 @@ if (typeof document !== "undefined") {
     login.addEventListener("click", () => openLogin());
     foot.appendChild(login);
 
-    peekButton(foot, intro, introWasOpen, box);
     policyLinks(foot);
     box.hidden = false;
   }
