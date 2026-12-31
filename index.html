@@ -45,7 +45,7 @@
     <section class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title">
       <div class="intro-top">
         <svg class="mascot sm" viewBox="0 0 100 100" aria-hidden="true"><use href="#mascot"/></svg>
-        <button id="intro-close" class="intro-x" aria-label="안내문 닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+        <button id="intro-close" class="intro-x" data-dismiss aria-label="안내문 닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="intro-h">
         <b id="intro-title">수어는 한국어를<br>손으로 옮긴 게 아닙니다</b>
@@ -75,7 +75,7 @@
       <!-- 설정 화면에선 마스코트 자리에 뒤로가기가 선다. 탭이 없는 화면이라 나가는 길이 필요하다. -->
       <button id="back" class="icon-btn" hidden aria-label="뒤로"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg></button>
       <svg class="mascot" viewBox="0 0 100 100" aria-hidden="true"><use href="#mascot"/></svg>
-      <h1 id="screen-title">shhh!<small id="screen-sub">소리 없이 말하는 법</small></h1>
+      <h1 id="screen-title">shhh!<small id="screen-sub">함께 배우는 한국수어</small></h1>
       <!-- 마이 화면에서만 보인다. 화면마다 뜨면 어디서 눌러도 같은 데로 가는 줄 알게 된다. -->
       <button id="gear" class="icon-btn right" hidden aria-label="설정"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear"/></svg></button>
     </header>
@@ -120,7 +120,7 @@
     <dialog id="fr-book" class="sheet" aria-labelledby="fr-book-title">
       <div class="sheet-top">
         <b id="fr-book-title"></b>
-        <button id="fr-book-close" class="intro-x" aria-label="닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+        <button id="fr-book-close" class="intro-x" data-dismiss aria-label="닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div id="fr-book-body" class="sheet-body"></div>
     </dialog>
@@ -135,7 +135,7 @@
     <section id="settings" class="result" data-screen="settings" hidden></section>
     <section id="account" class="result" data-screen="account" hidden></section>
 
-    <p id="status" class="status"></p>
+    <p id="status" class="status" role="status"></p>
     <footer class="credit">
       한국수어 · <a href="https://sldict.korean.go.kr" target="_blank" rel="noopener">국립국어원 한국수어사전</a><br>
       지화 이미지 Kwamikagami, <a href="https://commons.wikimedia.org/wiki/Category:Korean_manual_alphabet" target="_blank" rel="noopener">Wikimedia</a>

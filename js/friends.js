@@ -405,7 +405,12 @@ if (typeof document !== "undefined") {
   // 무료 벽·프로 상태가 남의 단어장 화면에서 또 갈라진다(문구가 두 곳으로 늘어난다).
   const dlg = el("fr-book");
   // 닫으면 기다리던 응답도 버린다 — 닫힌 창에 글씨를 쓰면 다음에 열 때 옛 사람의 단어장이 먼저 보인다.
-  el("fr-book-close").addEventListener("click", () => { openFor = null; dlg.close(); });
+  el("fr-book-close").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", () => { openFor = null; });
+  dlg.addEventListener("click", (e) => {             // 바깥(어두운 자리)을 누르면 닫는다. 창의 여백은 바깥이 아니다
+    const r = dlg.getBoundingClientRect();
+    if (e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dlg.close();
+  });
 
   // 지금 열려 있는 친구. 응답이 돌아왔을 때 **아직 그 사람을 보고 있는지** 가리는 표다.
   // 없으면 A 를 열고 B 를 연 뒤 A 의 응답이 늦게 도착했을 때, B 의 제목 아래에 A 의 단어장이

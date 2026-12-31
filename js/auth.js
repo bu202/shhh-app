@@ -657,6 +657,7 @@ if (typeof document !== "undefined") {
     const peek = document.createElement("button");
     peek.type = "button"; peek.className = "btn-ghost";
     peek.textContent = label || (localStorage.getItem(PEEK_KEY) ? "닫기" : "로그인 없이 둘러보기");
+    if (localStorage.getItem(PEEK_KEY)) peek.dataset.dismiss = "";   // 뒤로 가기가 누를 단추(js/app.js popstate)
     peek.addEventListener("click", () => {
       localStorage.setItem(PEEK_KEY, "1");
       box.hidden = true;

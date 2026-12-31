@@ -97,6 +97,13 @@ body {
   padding: 0 6px; box-sizing: border-box;
   color: var(--muted); font-size: 12px; line-height: 1.45; margin: 0;
 }
+/* 움직이는 그림 = 멈춤 단추. 구석의 표시는 멈춤(두 줄) ↔ 움직임(세모). */
+.play { display: block; position: relative; width: 100%; padding: 0; border: 0; background: none; color: var(--sub); cursor: pointer; }
+.play::after {
+  content: ""; position: absolute; right: 2px; bottom: 4px; width: 10px; height: 12px; box-sizing: border-box;
+  border: solid currentColor; border-width: 0 3px;
+}
+.play.still::after { border: 0; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
 .cards.one .card .frame { height: 150px; }
 .cards.one .card .word { font-size: 16px; }
 .cards.one .card .mean { font-size: 13px; margin-top: 4px; }

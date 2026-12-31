@@ -76,4 +76,35 @@ for (const [text, backs] of Object.entries({
 assert.deepEqual(css.match(/font-size: 0?\.\d+r?em/g), null, "둘레 글자보다 작게 줄이는 상대 크기가 있다");
 assert.deepEqual(css.match(/font-size: (?:\d|1[01])(?:\.\d+)?px/g), null, "12px 보다 작은 글자가 있다");
 
+// 8. 뒤로 가기 · 연습 이어 하기. 화면을 흉내만 낸다 — 진짜 브라우저의 발자국 규칙만 지킨다.
+{
+  const els = {}, on = {}, trail = [{ state: null }];
+  let at = 0, shut = null;
+  const el = (id) => (els[id] ??= { id, childElementCount: 0, dataset: {}, classList: { toggle() {} }, firstChild: {}, style: {},
+    setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, appendChild() {}, append() {}, blur() {}, addEventListener(k, f) { this[k] = f; } });
+  globalThis.document = { getElementById: el, createElement: () => el("new" + Math.random()), querySelectorAll: () => [],
+    querySelector: (q) => (q.includes("data-dismiss") ? shut : el(q)) };
+  globalThis.addEventListener = (k, f) => { on[k] = f; };
+  globalThis.setInterval = () => 0;                   // 움직이는 그림의 시계. 켜 두면 시험이 안 끝난다
+  const step = (n) => { at += n; on.popstate({ state: trail[at].state }); };
+  globalThis.history = { get state() { return trail[at].state; }, back: () => step(-1),
+    pushState: (state) => { trail.length = ++at; trail.push({ state }); } };
+  const words = ["감사합니다", "먹다", "학교", "커피"];
+  const N = loadApp("setupTabs, loadDictionary, buildIndex, startQuiz, quizGoing, getQuiz: () => quiz, dropWord: () => BOOK.pop()",
+    { "shh-wordbook": JSON.stringify(words) });
+  N.buildIndex(await N.loadDictionary());
+  const go = N.setupTabs(), title = () => el("screen-title").firstChild.textContent;
+  go("home"); assert.equal(at, 0, "첫 화면이 발자국을 남겼다 — 뒤로 눌러도 앱을 못 나간다");
+  go("dict"); go("book"); go("book"); assert.equal(at, 2, "같은 화면을 다시 눌렀는데 발자국이 늘었다");
+  step(-1); assert.equal(title(), "사전", "뒤로 가기가 바로 전 화면으로 안 갔다");
+  step(-1); assert.equal(title(), "shhh!", "뒤로 가기가 홈으로 안 갔다"); assert.equal(at, 0);
+  go("me"); go("settings"); el("back").click(); assert.equal(title(), "마이"); assert.equal(at, 1, "‹ 가 발자국을 하나 더 남겼다");
+  go("settings"); go("account"); go("me"); step(-1); assert.equal(title(), "마이", "로그아웃한 뒤 빈 계정 화면으로 갔다");
+  go("quiz"); const round = N.getQuiz(); assert.ok(round, "연습이 안 열렸다");
+  let closed = 0; shut = { click() { closed++; shut = null; } };
+  const was = at; step(-1); assert.equal(closed, 1); assert.equal(title(), "연습", "창만 닫아야 하는데 화면까지 옮겼다"); assert.equal(at, was);
+  go("dict"); go("quiz"); assert.equal(N.getQuiz(), round, "다녀왔더니 풀던 문제가 처음부터 다시 시작됐다");
+  N.dropWord(); go("dict"); go("quiz"); assert.notEqual(N.getQuiz(), round, "단어장이 바뀌었는데 옛 문제를 이어 갔다");
+}
+
 console.log(`ok — 오늘의 수어 '${a.word}' · 후보 ${pool.length}개 · 365일 중 서로 다른 단어 ${uniq}개`);

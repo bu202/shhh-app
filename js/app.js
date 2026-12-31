@@ -327,8 +327,6 @@ function decomposeToJamo(text) {
 }
 
 // --- 렌더 ---
-let playTimers = [];
-function stopPlayers() { playTimers.forEach(clearInterval); playTimers = []; }
 
 // 선 그림 아이콘. 그림 원본은 index.html 의 `<symbol id="i-…">` 다. 이름은 우리가 적은 글자만 온다.
 const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -387,7 +385,20 @@ function startPlayer(img, frames) {
   // ⚠️ 갈래를 두지 않는다 — `navigator.onLine` 은 「랜선이 꽂혀 있다」지 「우리 그림이 온다」가
   //    아니라서, 그걸로 문구를 가르면 틀린 이유를 자신 있게 말하게 된다. 한 문장이 두 경우에
   //    다 참이고, **지금 볼 수 있는 것**(손모양 설명)을 가리킨다.
-  let timer = null, dead = false;
+  // 움직이는 그림은 눌러서 멈출 수 있다. 목록의 작은 그림(alt 가 빈 것)은 단추로 만들지 않는다.
+  // 「움직임 줄이기」를 켠 사람에게는 멈춘 채로 시작한다.
+  let timer = null, dead = false, seen = false;
+  let still = !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const btn = frames.length > 1 && img.alt && img.parentNode ? document.createElement("button") : null;
+  if (btn) {
+    btn.type = "button"; btn.className = "play";
+    const say = () => {
+      btn.classList.toggle("still", still);
+      btn.setAttribute("aria-label", `${img.alt} ${still ? "움직이기" : "멈추기"}`);
+    };
+    btn.addEventListener("click", () => { still = !still; say(); });
+    img.replaceWith(btn); btn.appendChild(img); say();
+  }
   img.addEventListener("error", () => {
     if (dead) return;                      // 프레임이 여럿이면 error 가 여러 번 온다
     dead = true;
@@ -395,16 +406,18 @@ function startPlayer(img, frames) {
     const p = document.createElement("p");
     p.className = "frame frame-off";
     p.textContent = "손모양 그림을 불러오지 못했어요. 아래 손모양 설명을 봐 주세요.";
-    img.replaceWith(p);
+    (btn || img).replaceWith(p);
   });
   img.src = frames[0];
   if (frames.length > 1) {
     let i = 0;
     timer = setInterval(() => {
+      // 화면에서 떨어져 나간 그림은 스스로 멈춘다. 아직 안 붙은 것과 가르려고 한 번 붙었는지를 적는다.
+      if (img.isConnected) seen = true; else if (seen) { clearInterval(timer); return; }
+      if (still) return;
       i = (i + 1) % frames.length;
       img.src = frames[i];
     }, 800);
-    playTimers.push(timer);
   }
 }
 
@@ -593,7 +606,6 @@ function cardRow(cards) {
 }
 
 function renderResults(tokens) {
-  stopPlayers();
   const box = document.getElementById("result");
   box.innerHTML = "";
   if (tokens.length === 0) {
@@ -1034,7 +1046,8 @@ function toast(msg) {
   const el = document.getElementById("status");
   el.textContent = msg;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { el.textContent = ""; }, 2500);
+  // 긴 말은 읽을 시간을 더 준다(40자면 4.5초).
+  toast.t = setTimeout(() => { el.textContent = ""; }, Math.min(7000, Math.max(2500, 1300 + msg.length * 80)));
 }
 
 // ══ 연습 (플래시카드) ═════════════════════════════════════════════════
@@ -1063,6 +1076,8 @@ function startQuiz() {
   quiz = { pool, len: quizLen(pool), n: 0, ok: 0, q: null };
   nextQuestion();
 }
+// 풀던 판이 있고 문제로 낼 단어가 그대로면 이어서 한다. 다른 화면에 다녀왔다고 처음부터 다시 풀지 않게.
+const quizGoing = () => !!quiz && quiz.n < quiz.len && quizPool(BOOK).join("\n") === quiz.pool.join("\n");
 function nextQuestion() {
   // 셋을 한 번에 뽑고 그중 하나를 정답으로 삼는다 — 정답 위치가 저절로 섞인다.
   const options = pick(quiz.pool, 3);
@@ -1257,7 +1272,9 @@ function onMyPageSub(fn) { myPageSub = fn; }
 function setupTabs() {
   const tabs = [...document.querySelectorAll(".tab[data-go]")];
   let here = "home";   // 지금 화면. 헤더의 ‹ 가 어디로 돌아갈지 정하는 데만 쓴다.
-  const go = (name) => {
+  // 뒤로 가기가 바로 전 화면으로 가게 발자국을 남긴다. `back` 은 뒤로 가기가 부른 것 — 또 남기면 못 나간다.
+  const go = (name, back) => {
+    if (!back && name !== here) history.pushState({ screen: name, from: here }, "");
     here = name;
     // 사전을 떠나면 키보드를 내린다. 안 내리면 폰에서 화면이 밀린 채로 다음 화면이 뜬다.
     if (name !== "dict") document.getElementById("input").blur();
@@ -1281,14 +1298,26 @@ function setupTabs() {
     document.getElementById("screen-sub").textContent = sub();
     if (name === "home") renderHome();
     if (name === "book") renderWordbook();
-    if (name === "quiz") { startQuiz(); renderPractice(); }
+    if (name === "quiz" && !quizGoing()) { startQuiz(); renderPractice(); }
     // 담기 박스는 화면 전환만으로 켜지면 안 된다 — 결과가 없으면 빈 점선 상자가 남는다.
     if (name === "dict") refreshStash();
     screenShown?.(name);
   };
   tabs.forEach((t) => t.addEventListener("click", () => go(t.dataset.go)));
   document.getElementById("gear").addEventListener("click", () => go("settings"));
-  document.getElementById("back").addEventListener("click", () => go(BACK_TO[here] || "me"));
+  document.getElementById("back").addEventListener("click", () => {
+    const to = BACK_TO[here] || "me";
+    if (history.state?.from === to) history.back(); else go(to);
+  });
+  addEventListener("popstate", (e) => {
+    const to = e.state?.screen || "home";
+    // 겹쳐 뜬 창이 있으면 창만 닫고 화면은 그대로 둔다(걷어 낸 발자국은 다시 남긴다).
+    // 닫는 단추가 없는 창(처음 온 사람의 첫 문)에서는 붙잡지 않는다 — 붙잡으면 영영 못 나간다.
+    const shut = document.querySelector("dialog[open] [data-dismiss], #gate:not([hidden]) [data-dismiss], #intro:not([hidden]) [data-dismiss]");
+    if (shut) { shut.click(); history.pushState({ screen: here, from: to }, ""); return; }
+    // 로그아웃한 뒤의 계정 화면은 비어 있다. 빈 화면 대신 마이로 간다.
+    go(to === "account" && !document.getElementById("account").childElementCount ? "me" : to, true);
+  });
   GO = go;
   return go;
 }
@@ -1301,10 +1330,15 @@ function setupLayers() {
   if (typeof MutationObserver === "undefined") return;
   const main = document.querySelector("main.app"), layers = ["gate", "intro"].map((id) => document.getElementById(id));
   let back = null;                                   // 창이 뜨기 전에 있던 자리. 닫으면 돌려놓는다
+  let watch = null;                                  // 안드로이드의 뒤로 가기가 안내문을 닫게 한다(있는 브라우저만)
   const sync = () => {
     const top = layers.find((l) => !l.hidden);
     if (top && !main.inert) back = document.activeElement;
     main.inert = !!top;
+    if (top?.id === "intro" && !watch && globalThis.CloseWatcher) {
+      watch = new CloseWatcher();
+      watch.onclose = () => { watch = null; top.hidden = true; };
+    } else if (top?.id !== "intro" && watch) { watch.destroy(); watch = null; }
     if (top && !top.contains(document.activeElement)) {
       const box = top.querySelector("[role=dialog]");
       if (box) { box.tabIndex = -1; box.focus({ preventScroll: true }); }
@@ -1327,6 +1361,7 @@ function setupIntro() {
 
   const close = () => { box.hidden = true; };
   box.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  box.addEventListener("click", (e) => { if (e.target === box) close(); });   // 바깥(어두운 자리)을 누르면 닫는다
   document.getElementById("intro-close").addEventListener("click", close);
   document.getElementById("intro-ok").addEventListener("click", close);
   document.getElementById("intro-mute").addEventListener("click", () => {
