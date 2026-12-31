@@ -356,6 +356,7 @@ div.list-row { cursor: default; }   /* 누를 수 없는 줄(표시 전용) */
 
 .credit { text-align: center; color: var(--muted); font-size: 12px; line-height: 1.7; padding: 4px 16px 12px; }
 .credit a { color: var(--sub); }
+.hint a { color: var(--coral-d); }
 
 /* 벽에 닿았을 때는 담기 박스가 업그레이드 안내로 바뀐다 */
 .locked.upsell .t { color: var(--coral-d); }

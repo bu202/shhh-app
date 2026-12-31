@@ -30,6 +30,9 @@ export const KINDS = {
   summary: { src: "policies-src/summary.txt", ext: "txt" },
 };
 
+// 보관함에 적는 우리말 이름. 적은 순서가 곧 보이는 순서다 — 앱과 웹의 「이용약관」 단추가 이 페이지를 연다.
+const LABEL = { terms: "이용약관", privacy: "개인정보처리방침", age14: "만 14세 이상 확인", summary: "가입 안내 요약" };
+
 export const sha256hex = (buf) => createHash("sha256").update(buf).digest("hex");
 
 // 번들 id. **정렬된 `kind:hash` 줄들의 SHA-256 앞 12자.** 정렬하는 이유는 manifest 의
@@ -89,13 +92,13 @@ export const indexHtml = (m, shipped) => {
     <p>지금 쓰이는 묶음의 판별 값(pv): <code>${m.bundle.pv}</code></p>
     <h2>지금 쓰이는 문서</h2>
     <ul>
-${Object.keys(m.bundle.docs).sort().map((k) =>
-  `      <li><b>${k}</b> — <a href="${m.bundle.docs[k].path.replace(/^policies\//, "")}">${m.bundle.docs[k].path.replace(/^policies\//, "")}</a><br><code>${m.bundle.docs[k].hash}</code></li>`).join("\n")}
+${Object.keys(LABEL).filter((k) => m.bundle.docs[k]).map((k) =>
+  `      <li><b>${LABEL[k]}</b> — <a href="${m.bundle.docs[k].path.replace(/^policies\//, "")}">${m.bundle.docs[k].path.replace(/^policies\//, "")}</a><br><code>${m.bundle.docs[k].hash}</code></li>`).join("\n")}
     </ul>
     <h2>지난 판 — 실제로 나갔던 문서</h2>
     <p>이 페이지를 내보낸 배포 시점까지 저장소에 있던 사본만 여기에 둡니다.</p>
     <ul>
-${past.length ? past.map((v) => `      <li>${v.kind} — <a href="${v.file}">${v.file}</a></li>`).join("\n")
+${past.length ? past.map((v) => `      <li>${LABEL[v.kind]} — <a href="${v.file}">${v.file}</a></li>`).join("\n")
               : "      <li>아직 없습니다.</li>"}
     </ul>
     <h2>아직 나간 적 없는 판</h2>
@@ -104,7 +107,7 @@ ${past.length ? past.map((v) => `      <li>${v.kind} — <a href="${v.file}">${v
     <ul>
 ${draft === null
   ? "      <li>배포 경계를 확인할 수 없어 분류하지 못했습니다.</li>"
-  : (draft.length ? draft.map((v) => `      <li>${v.kind} — <a href="${v.file}">${v.file}</a></li>`).join("\n")
+  : (draft.length ? draft.map((v) => `      <li>${LABEL[v.kind]} — <a href="${v.file}">${v.file}</a></li>`).join("\n")
                   : "      <li>없습니다.</li>")}
     </ul>
     <p style="margin-top:32px"><a href="../">← shhh!로 돌아가기</a> · <a href="../privacy.html">개인정보처리방침</a></p>

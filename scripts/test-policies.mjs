@@ -650,6 +650,13 @@ for (const f of readdirSync(DIR))
     return idx.slice(at, end < 0 ? idx.length : end);
   };
   // 보관함 안의 사본만 센다 — `../privacy.html` 같은 바깥 링크는 사본이 아니다.
+  // ── 0. 「이용약관」 단추로 온 사람이 맨 위에서 우리말 이름으로 찾는다. 이름 없는 종류가 생기면 여기서 걸린다.
+  assert.match(section("지금 쓰이는 문서"), /<li><b>이용약관<\/b> — <a href="terms-/,
+    t("16-0: 보관함의 첫 줄이 이용약관이 아니다"));
+  assert.deepEqual(section("지금 쓰이는 문서").match(/<li>/g).length, Object.keys(m.bundle.docs).length,
+    t("16-0: 지금 쓰이는 문서 중 이름이 없어 빠진 것이 있다"));
+  assert.ok(!idx.includes("undefined"), t("16-0: 우리말 이름이 없는 종류가 있다"));
+
   const files = (block) => [...block.matchAll(/href="([^"/]+\.(?:html|txt))"/g)].map((x) => x[1]);
   const current = new Set(Object.values(m.bundle.docs).map((d) => d.path.replace(/^policies\//, "")));
   const past = files(section("지난 판"));
