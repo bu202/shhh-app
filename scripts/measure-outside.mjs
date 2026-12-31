@@ -129,7 +129,8 @@ const overlapped = (rs) => rs.every((r) => r.sent !== null) && Math.max(...rs.ma
 // ── 로그인 회사 ──
 // `cutOnly` — 네이버 끊기만 잰다(2026-12-24 · 결정32-가). 네이버는 ② 에서 멈춰 ③ 을 못 쟀는데, 같은 표의 문제는 우리
 // 서버가 맡기로 했으므로 표는 한 번씩만 낸다. 끊는 모양은 우리 서버가 쓰는 주소 묶음의 것(1번) 하나다.
-export async function measureLogin({ name, hidden, print, open = openLine, sleep, cutOnly = false }) {
+// `use` — 재지 않고 로그인 한 번으로 얻은 회원번호를 넘겨준다(`scripts/staging-self.mjs`). 번호는 `keep` 에 든 채라 화면에 못 나간다.
+export async function measureLogin({ name, hidden, print, open = openLine, sleep, cutOnly = false, use = null }) {
   const { keep, word, say, send, count } = kit({ print, open }), rule = { ...OUT[name] }, rows = [];
   let retries = 0, logins = 0, stop = null, who = null;
   const env = { APP_ORIGIN: APP }, KEY = name.toUpperCase();
@@ -237,6 +238,15 @@ export async function measureLogin({ name, hidden, print, open = openLine, sleep
     env[KEY + "_ID"] = await hidden("앱 아이디(REST API 키 · Client ID): ");
     env[KEY + "_SECRET"] = keep(await hidden("비밀값(Client Secret): "));
     await apart(hidden, env[KEY + "_ID"], env[KEY + "_SECRET"]);
+    if (use) {
+      await round("회원번호", async (row) => {
+        const [a] = await submit(await login());
+        if (!won(a)) throw new Stop("첫 표가 거절됐다: " + why(a));
+        if (!(await alive(a))) throw new Stop("방금 받은 열쇠가 안 된다");
+        row.done = await use(who, Stop);
+      });
+      return finish({ name: name + "-self", rows, stop, logins, requests: count(), cut: false }, say);
+    }
     if (cutOnly) rule.unlink = NAVER_CUT[1];
     else if (name === "naver") {
       say("네이버 개발자 안내의 「연동 해제(토큰 삭제)」 를 보고 고르세요.\n  1 = 주소 끝이 /oauth2.0/token 이고 grant_type=delete\n  2 = 주소 끝이 /oauth2.0/revoke\n  0 = 둘 다 아니거나 모르겠다(연결 끊기를 안 잰다)");

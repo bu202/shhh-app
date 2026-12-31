@@ -8,8 +8,10 @@ import http from "node:http";
 import vm from "node:vm";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { measureLogin, measureTurnstile, openLine, hiddenInput, kit, widgetSnippet } from "./measure-outside.mjs";
+import { main as putSelf, target } from "./staging-self.mjs";
 
 let n = 0;
 const t = (m) => { n++; return m; };
@@ -77,7 +79,7 @@ async function run(name, o = {}) {
       typed.push(v); return v;
     },
   };
-  const r = await (name === "turnstile" ? measureTurnstile(io) : measureLogin(io));
+  const r = await (o.self ? o.self(io) : name === "turnstile" ? measureTurnstile(io) : measureLogin(io));
   // 어느 갈래로 끝나든: 비밀 · 회원번호가 화면과 결과에 없고, 정한 곳으로만 나간다.
   const seen = out.join("\n") + JSON.stringify(r);
   for (const x of [...typed.filter((v) => v !== "typed-public-client-id" && !v.startsWith("https://withshhh.com/?code=other")), "AT-secret", "RT-secret", "code-secret", "ticket-secret", "client-secret", "4800000123", "9900000001"])
@@ -254,6 +256,57 @@ for (const a of ["signup", "measure"]) assert.doesNotThrow(() => new vm.Script(w
 for (const args of [["kakao"], ["kakao", "secret"], ["google"], []]) {
   const p = spawnSync(process.execPath, [fileURLToPath(new URL("./measure-outside.mjs", import.meta.url)), ...args], { encoding: "utf8", input: "" });
   assert.equal(p.status, 2, t(`「${args}」로 돌았다`));
+}
+// ── 내 계정 한 줄 넣기(`staging-self.mjs`) ── 가짜 회사로 로그인하고 가짜 Cloudflare 에 넣는다.
+{
+  const root = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+  const real = root.d1_databases[0].database_id, mine = root.env.preview.d1_databases.find((d) => d.binding === "DB").database_id;
+  assert.equal(target(root), mine, t("진짜 설정에서 연습용 장부를 못 고른다"));
+  const swap = (id, db = "shhh-db-order-staging") => ({ ...root, env: { preview: { d1_databases: [{ binding: "DB", database_name: db, database_id: id }] } } });
+  for (const bad of [swap(real), swap(mine, "shhh-db")]) assert.throws(() => target(bad), /정한 것이 아니다/, t("운영 장부를 골랐다"));
+  const self = async (o = {}) => {
+    const rows = o.rows ?? [], calls = []; let ok;
+    const fetch = async (url, init) => {
+      calls.push({ url, auth: init.headers.Authorization, body: init.body ? JSON.parse(init.body) : null });
+      const say = (result) => ({ json: async () => ({ success: result !== null, result, errors: [] }) }), b = calls.at(-1).body;
+      if (url.endsWith("/accounts")) return say([{ id: "acc-1" }, { id: "acc-2" }]);
+      if (!b) return say(url.includes("acc-2") ? { name: o.dbName ?? "shhh-db-order-staging" } : null);
+      if (/^INSERT/.test(b.sql)) {
+        if (o.boom) throw new Error("boom " + b.params.join());
+        const had = rows.some((r) => r[1] === b.params[1] && r[2] === b.params[2]);
+        if (!had && !o.lost) rows.push(b.params);
+        return say([{ success: true, meta: { changes: had ? 0 : 1 }, results: [] }]);
+      }
+      return say([{ success: true, results: [{ n: rows.filter((r) => !b.params.length || (r[1] === b.params[0] && r[2] === b.params[1])).length }] }]);
+    };
+    const got = await run(o.name ?? "kakao", { ...o.company, self: async (io) => {
+      ok = await putSelf({ ...io, config: root, token: "cf-token-secret", fetch });
+      return { requests: co.log.length };
+    } });
+    const text = got.out.join("\n");
+    assert.ok(!text.includes("cf-token-secret"), t("Cloudflare 열쇠가 화면에 나왔다"));
+    assert.ok(calls.every((c) => c.url.startsWith("https://api.cloudflare.com/client/v4/accounts") && !c.url.includes(real) && c.auth === "Bearer cf-token-secret"), t("정한 곳이 아니거나 운영 장부를 불렀다"));
+    assert.ok(calls.every((c) => !c.body || !/4800000123/.test(c.body.sql + c.url)), t("번호가 주소나 명령 글에 들어갔다"));
+    return { ok, rows, text, log: got.log, writes: calls.filter((c) => c.body && !/^SELECT/.test(c.body.sql)) };
+  };
+  for (const [name, sub] of [["kakao", "4800000123"], ["naver", "NID-4800000123"]]) {
+    const a = await self({ name });
+    assert.ok(a.ok && a.rows.length === 1, t(`${name}: 한 줄이 안 들어갔다`));
+    assert.deepEqual([a.rows[0][1], a.rows[0][2], a.writes.length, hits(a.log, "/token")], [name, sub, 1, 1], t(`${name}: 다른 값을 넣었거나 한 번보다 많이 했다`));
+    assert.match(a.rows[0][0], /^[0-9a-f]{32}$/, t(`${name}: 내부 번호 모양이 서버와 다르다`));
+    const b = await self({ name, rows: a.rows });
+    assert.ok(b.ok && b.rows.length === 1 && b.text.includes("이미 있었다"), t(`${name}: 두 번째에 줄이 늘었다`));
+  }
+  const wrong = await self({ dbName: "shhh-db" });
+  assert.ok(!wrong.ok && wrong.log.length === 0 && wrong.writes.length === 0, t("이름이 다른 장부인데 로그인까지 갔다"));
+  for (const [o, why] of [[{ boom: true }, /연습용 장부가 답하지 않았다/], [{ lost: true }, /한 줄이 아니다/], [{ company: { denied: true } }, /코드 없이 돌려보냈다/]]) {
+    const r = await self(o);
+    assert.ok(!r.ok && why.test(r.text) && !r.text.includes("✅"), t(`실패를 성공으로 말했다(${why})`));
+  }
+  for (const args of [["kakao"], ["kakao", "x"], ["google"], []]) {
+    const p = spawnSync(process.execPath, [fileURLToPath(new URL("./staging-self.mjs", import.meta.url)), ...args], { encoding: "utf8", input: "" });
+    assert.equal(p.status, 2, t(`내 계정 넣기가 「${args}」로 돌았다`));
+  }
 }
 server.close();
 console.log(`test-measure: ${n}개 통과 — 횟수(로그인 7 · 요청 29 / 사람 확인 8) · 깨진 약속에서 멈춤 · 잃은 답은 새 로그인 · 비밀 0건 · 바깥 요청 0건`);
