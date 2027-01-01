@@ -19,10 +19,10 @@
   **`a9ca2ca4`**(source **`cf0ea50`**) · preview **`730686cc`**(같은 source · branch `cf-pages`) ·
   `READY_KEY` 등록. 옛 배포 **제어면** 15개 삭제는 2026-08-22 의 일이다. **계정 인프라는 여전히 미실행** —
   원격 `0005` 미적용 · 원격 D1 쓰기 0건 · ledger D1 미생성 · 미등록 시크릿 5개 · 정리 Worker 미배포 ·
-  `EDGE_GUARD` 미등록 · `LEDGER` 미바인딩 · OAuth 미활성 · **WAF 규칙 0개**(A안 확정).
+  ~~`EDGE_GUARD` 미등록~~ · `LEDGER` 미바인딩 · OAuth 미활성 · ~~WAF 규칙 0개~~(A안 확정 · 줄 그은 둘은 아래 정정).
   ⚠️ **전제였던 커스텀 도메인은 2026-09-04 에 붙었다** — `withshhh.com` 이 Pages 프로젝트 `shhh-app` 에
   연결돼 있고 실측은 `/` 200 · `/api/ready` 503 · `/api/nope` 404 로 `*.pages.dev` 와 같다.
-  **이제 WAF 규칙을 걸 수 있다**(`*.pages.dev` 에는 못 걸었다). ⛔ **아직 하나도 안 만들었다.**
+  **이제 WAF 규칙을 걸 수 있다**(`*.pages.dev` 에는 못 걸었다). ~~아직 하나도 안 만들었다.~~
   ⚠️ **2027-01-01 정정** — 위의 「`EDGE_GUARD` 미등록 · WAF 규칙 0개」는 `cf0ea50` 전의 사실이다. `cf0ea50` 이 `EDGE_GUARD` 를 `waf` 로 선언했고
   운영 `/api/health` 의 `abuseReady` 는 `true` 다. 지금 계정 문을 닫고 있는 것은 `LEDGER` 가 없다는 것이다(로그인 창구까지 503 을 그날 쟀다).
   ⚠️ **계정 기능을 여는 배포가 아니다** — `LEDGER` 가 없으므로 계정 라우트는 두 DB 를 만지기 전에 503 이다(`cf0ea50` 전에는 `EDGE_GUARD` 가 없어서였다).
