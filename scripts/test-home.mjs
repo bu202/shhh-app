@@ -56,4 +56,22 @@ for (const n of [1, 2, 7, 3622]) {
   assert.ok(i >= 0 && i < n, `dailyIndex 범위 벗어남: ${i} (len=${n})`);
 }
 
+// 9. 처음 온 사람의 화면은 저절로 다시 열지 않는다. 쓰던 사람에게 새 판이 오면 꼭 한 번 다시 연다.
+{
+  const src = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
+  const block = src.slice(src.indexOf('if ("serviceWorker" in navigator) {'), src.lastIndexOf("\nmain();"));
+  const run = (controller, href = "https://x/", stale = false) => {
+    let change, reloads = 0;
+    new Function("navigator", "window", "location", "buildStale", block)(
+      { serviceWorker: { controller, register: async () => {}, addEventListener: (k, f) => { if (k === "controllerchange") change = f; } } },
+      { addEventListener() {} }, { href, reload: () => reloads++ }, () => stale);
+    return () => { change(); return reloads; };
+  };
+  const newcomer = run(null);
+  assert.equal(newcomer(), 0, "처음 온 사람의 화면이 저절로 다시 열렸다");
+  assert.equal(newcomer(), 1, "열어 둔 사이 새 판이 왔는데 다시 열지 않았다"); assert.equal(newcomer(), 1, "다시 열기가 되풀이된다");
+  assert.equal(run(null, undefined, true)(), 1, "낡은 파일로 열린 화면이 그대로 남았다");
+  assert.equal(run({})(), 1, "쓰던 사람이 새 판으로 안 넘어갔다"); assert.equal(run({}, "https://x/?code=1")(), 0, "로그인 왕복 중에 다시 열었다");
+}
+
 console.log(`ok — 오늘의 수어 '${a.word}' · 후보 ${pool.length}개 · 365일 중 서로 다른 단어 ${uniq}개`);
