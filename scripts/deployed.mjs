@@ -16,10 +16,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// 2026-09-04 production 배포 `a9ca2ca4` 의 source (커스텀 도메인 전환 · 정책 11차 · WAF 선언).
-export const DEPLOYED_SOURCE = "cf0ea50";
-export const DEPLOYED_DEPLOYMENT_ID = "a9ca2ca4";
-export const DEPLOYED_AT = "2026-09-04";
+// 2027-01-01 production 배포 `3537f552` 의 source (`cf0ea50` + 처음 온 화면이 저절로 다시 열리던 결함 고침 · 서버 코드는 그대로).
+// 앞 배포는 2026-09-04 `a9ca2ca4` · source `cf0ea50` 이고, 되돌릴 판이 그것이다.
+export const DEPLOYED_SOURCE = "1e13c8e";
+export const DEPLOYED_DEPLOYMENT_ID = "3537f552";
+export const DEPLOYED_AT = "2027-01-01";
 
 // ⚠️ **저장소 위치를 인자로 받을 수 있다.** 돌연변이 실행기는 추적 파일만 임시 폴더로 복사하고
 //    `.git` 은 가져가지 않는다 — 그 사본에서 이 파생을 돌리면 「기준선이 빨갛다」로만 보이고
