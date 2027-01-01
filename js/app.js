@@ -1390,11 +1390,12 @@ if ("serviceWorker" in navigator) {
   // 실제로 그 조합에서 친구 화면이 「불러오는 중이에요…」에 멈췄다(옛 friends.js 에는 실패 분기가 없었다).
   // 다시 읽으면 화면과 캐시가 같은 세대가 된다.
   let refreshed = false;
-  // 처음 온 사람은 맞출 옛 세대가 없다(이 화면은 방금 네트워크에서 왔다). 그때도 다시 읽으면
-  // 2~3초 뒤 누르던 것 · 친 글자 · 지나온 길이 사라진다(2027-01-01 연습 주소에서 쟀다).
+  // 처음 온 사람은 맞출 옛 세대가 없다. 그때도 다시 읽으면 2~3초 뒤 누르던 것 · 친 글자 · 지나온 길이
+  // 사라진다(2027-01-01 연습 주소에서 쟀다). 브라우저가 4시간 들고 있던 낡은 파일로 열렸을 때만 예외다 —
+  // 서버가 낡았다고 알려 줬으면(buildStale · js/authApi.js) 처음이라도 다시 읽는다.
   let first = !navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (first) { first = false; return; }
+    if (first) { first = false; if (!buildStale()) return; }
     if (refreshed) return;              // 두 번째부터는 무시한다 — 새로고침 고리에 빠지지 않게
     refreshed = true;
     // ⚠️ 로그인 왕복 중에는 절대 다시 읽지 않는다. `#login=…` · `?code=…&state=…` 는 **일회용**이라
