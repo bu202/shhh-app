@@ -38,7 +38,8 @@
   실측값의 원본은 `docs/HANDOFF.md` §2 **운영현황** 블록이다.
 - **§16-4 의 배포 절차는 2026-09-02 에 다시 실행됐다**(preview → 검증 → production → 검증 · 그 전 실행은 2026-08-24). 나머지 절차
   (ledger D1 생성 · `0005` · 시크릿 · 정리 Worker)는 **한 번도 실행된 적이 없다.**
-- **롤백 대상과 방법**: 되돌려야 하면 **검증된 안전 source `e02e810` 을 새 배포로 다시 올린다**
+- **롤백 대상과 방법**: ⚠️ 2027-01-01 — 아래는 `cf0ea50` 이 올라가기 전의 기준이다. 다음 운영 배포를 되돌릴 판은 `cf0ea50` 이다(`docs/release/PROD_DEPLOY_PREP.md` §6).
+  당시 기준: **검증된 안전 source `e02e810` 을 새 배포로 다시 올린다**
   (`npx wrangler pages deploy dist --project-name shhh-app --branch main --commit-hash <전체 SHA> --commit-dirty=false`).
   ⛔ **옛 위험 세대(`f72f5225` 등)로 되돌리지 않는다** — 그 세대에 위협 52·56 이 살아 있다.
   ⚠️ 직전 production `19e69dee` 도 계정 라우트가 닫힌 확인된 배포라 후보이지만, 그 세대에는
