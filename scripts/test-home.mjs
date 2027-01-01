@@ -114,6 +114,20 @@ assert.deepEqual(css.match(/font-size: (?:\d|1[01])(?:\.\d+)?px/g), null, "12px 
   N.dropWord(); go("dict"); go("quiz"); assert.notEqual(N.getQuiz(), round, "단어장이 바뀌었는데 옛 문제를 이어 갔다");
 }
 
+// 8-2. 담기 줄은 담길 이름을 말하고, 로그인 전이면 누르기 전에 말한다. 안내문의 예는 시제 줄과 어긋나지 않는다.
+{
+  const src = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
+  const line = src.slice(src.indexOf("  label.textContent = !authToken()"), src.indexOf("  btn.textContent = full ?"));
+  const say = (signedIn, full, fresh) => { const label = {};
+    new Function("label", "authToken", "full", "fresh", "bookItem", "bare", line)(label, () => signedIn, full, fresh, (w) => ({ label: w }), (w) => w);
+    return label.textContent; };
+  assert.equal(say(null, false, ["보고 싶다"]), "단어를 담으려면 로그인이 필요해요");
+  assert.equal(say("kakao", false, ["보고 싶다"]), "담을 단어: 보고 싶다");
+  assert.equal(say("kakao", true, ["보고 싶다"]), "", "벽에 닿았을 때는 단추가 대신 말한다");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.ok(!/었어[^<]*전부 같은 수어/.test(html), "안내문이 과거형까지 같은 수어라고 말한다 — 시제는 「마침」을 붙인다고 적었다");
+}
+
 // 9. 처음 온 사람의 화면은 저절로 다시 열지 않는다. 쓰던 사람에게 새 판이 오면 꼭 한 번 다시 연다.
 {
   const src = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");

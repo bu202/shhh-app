@@ -40,7 +40,7 @@
        안내문(#intro)보다 위에 뜬다: 로그인 → 안내문 → 앱 순서가 되도록. -->
   <div id="gate" class="intro-backdrop gate-backdrop" hidden></div>
 
-  <!-- 첫 실행 안내문. 나가는 길 두 개: 우측 상단 ✕ · 하단 "오늘 그만 보기" -->
+  <!-- 첫 실행 안내문. 나가는 길 두 개: 우측 상단 ✕ · 하단 "오늘은 이 안내 안 보기" -->
   <div id="intro" class="intro-backdrop" hidden>
     <section class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title">
       <div class="intro-top">
@@ -53,7 +53,7 @@
       </div>
       <ol class="intro-body rules">
         <li><b>어미가 변하지 않아요</b>
-          <p>한국어는 말끝이 계속 바뀌지만 수어는 하나입니다.<br>보고싶다 · 보고싶어 · 보고싶었어 → 전부 같은 수어</p></li>
+          <p>한국어는 말끝이 계속 바뀌지만 수어는 하나입니다.<br>먹다 · 먹어 · 먹어요 → 전부 같은 수어</p></li>
         <li><b>조사가 없어요</b>
           <p>'이/가', '을/를'에 해당하는 손짓이 없습니다. 독자적인 기호가 있는 건 '부터'와 '와/과' 정도예요.</p></li>
         <li><b>표정과 고개가 문법이에요</b>
@@ -65,7 +65,7 @@
       </ol>
       <div class="intro-foot">
         <button id="intro-ok" class="btn-primary">알겠어요, 시작할게요</button>
-        <button id="intro-mute" class="btn-ghost">오늘 그만 보기</button>
+        <button id="intro-mute" class="btn-ghost">오늘은 이 안내 안 보기</button>
       </div>
     </section>
   </div>
@@ -97,7 +97,7 @@
     </section>
 
     <div id="stash" class="locked" data-screen="dict" hidden>
-      <div class="t" id="stash-label">찾은 단어를 우리 단어장에</div>
+      <div class="t" id="stash-label"></div>
       <button id="stash-btn" class="btn-primary sm">단어장에 담기</button>
     </div>
 

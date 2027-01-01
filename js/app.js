@@ -997,7 +997,10 @@ function refreshStash() {
   const full = bookCost() + need > limit();
   // 벽에 닿았을 땐 라벨을 비운다. 남은 자리와 필요한 자리를 괄호로 같이 말하던 줄이 있었는데,
   // 두 번 읽어야 뜻이 잡혀서 뺐다. 이유는 버튼(가격)이 대신 말한다.
-  label.textContent = full ? "" : `찾은 단어 ${fresh.length}개를 우리 단어장에`;
+  // 개수 대신 단어장에 적힐 이름을 말한다. 「보고싶어」는 그림이 둘인데 「1개」라고 하면 하나만 담기는 줄 안다.
+  // 로그인 전이면 누르기 전에 미리 말한다 — 누르자마자 문 앞에 서면 갑자기 막힌 것처럼 보인다.
+  label.textContent = !authToken() ? "단어를 담으려면 로그인이 필요해요"
+    : full ? "" : `담을 단어: ${fresh.map((w) => bookItem(w)?.label || bare(w)).join(" · ")}`;
   btn.textContent = full ? (PRO_PRICE ? PRO_PRICE + "로 무제한" : "지금은 더 담을 수 없어요") : "단어장에 담기";
   btn.disabled = false;
   box.classList.toggle("upsell", full);
@@ -1356,7 +1359,7 @@ function setupLayers() {
 }
 
 // --- 첫 실행 안내문 ---
-// 나가는 길은 둘: ✕(이번만 닫기) / "오늘 그만 보기"(오늘 날짜 기록 → 내일 다시 뜸).
+// 나가는 길은 둘: ✕(이번만 닫기) / "오늘은 이 안내 안 보기"(오늘 날짜 기록 → 내일 다시 뜸).
 // ponytail: 날짜 문자열 하나로 끝. "다시 보지 않기"는 안 만든다 — 수어 문법은 한 번 봐서 안 외워진다.
 const INTRO_KEY = "shh-intro-muted";
 function setupIntro() {

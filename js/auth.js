@@ -682,7 +682,7 @@ if (typeof document !== "undefined") {
     foot.appendChild(join);
 
     const login = document.createElement("button");
-    login.type = "button"; login.className = "btn-ghost";
+    login.type = "button"; login.className = "btn-ghost go";   // 바로 위 「가입 준비 중」과 달리 지금 되는 길이다
     login.textContent = "이미 계정이 있어요 — 로그인";
     login.addEventListener("click", () => openLogin());
     foot.appendChild(login);
@@ -792,7 +792,7 @@ if (typeof document !== "undefined") {
   // 담기를 막는 자리. 둘러보기 중이어도 사전·연습은 그대로 쓸 수 있다.
   onSaveGuard(() => {
     if (authToken()) return true;
-    openGate("담은 단어를 지키려면<br>로그인이 필요해요");
+    openGate("단어를 담으려면<br>로그인이 필요해요");
     return false;
   });
 

@@ -225,6 +225,7 @@ body {
   font-size: 13px; font-family: inherit; padding: 10px; cursor: pointer;
 }
 .btn-ghost.danger { color: var(--coral-d); }
+.btn-ghost.go { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 /* 단어장 비우기. 공유 버튼 바로 아래 한 줄로 선다. */
 #empty-btn { display: block; width: 100%; margin-top: 2px; }
 
