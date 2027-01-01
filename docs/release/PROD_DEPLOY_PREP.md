@@ -41,20 +41,21 @@
 - **가의 한계**: 운영의 화면은 여전히 옛 모습이다. 2026-12-31 에 고친 뒤로 가기 · 글자 크기 · 안내문은 안 들어간다.
 
 ## 4. 올리는 순서(가) — 승인 뒤
-비밀값 · 장부 · DNS 는 하나도 안 건드린다. Node 22.12 이상이라야 한다.
+비밀값 · 장부 · DNS 는 하나도 안 건드린다. Node 22.13 이상이라야 한다(`package.json` 의 `engines`).
 
 1. `git push origin claude/prod-first-visit-fix` 뒤 자동 검사 통과를 본다.
 2. 새 폴더에 `git worktree add <새 폴더> claude/prod-first-visit-fix` → 그 안에서 `npm ci` · `npm test` · `npm run build`. `git status --short` 가 비어 있고 `dist/js/build.js` 가 `v11-507cd0b900dd` 여야 한다.
 3. `npx wrangler pages deploy dist --project-name shhh-app --branch main --commit-hash $(git rev-parse HEAD) --commit-dirty=false`
 4. 5번 표를 전부 본다. 한 칸이라도 다르면 6번으로 간다.
-5. 작업 가지에서 `git merge -s ours claude/prod-first-visit-fix`(고침은 이미 들어 있어 내용은 안 바뀐다) → `scripts/deployed.mjs` 세 줄과 `docs/HANDOFF.md` 운영현황 · `docs/OPS_RUNBOOK.md` §0 을 새 값으로 바꾼다. 이 합치기가 없으면 배포 지점이 가지의 조상이 아니라서 문서 시험이 실패한다.
+5. ⚠️ **2번의 새 폴더가 아니라 원래 작업 폴더**(가지 `claude/session-handoff-25c9d3`)로 돌아와서 `git merge -s ours claude/prod-first-visit-fix`(고침은 이미 들어 있어 내용은 안 바뀐다) → `scripts/deployed.mjs` 세 줄과 `docs/HANDOFF.md` 운영현황 · `docs/OPS_RUNBOOK.md` §0 을 새 값으로 바꾼다. 이 합치기가 없으면 배포 지점이 작업 가지의 조상이 아니라서 문서 시험이 실패한다. 2027-01-01 에 사본에서 해 보니 바뀐 파일이 없었고 문서 시험이 통과했다.
 
 ## 5. 올린 뒤 볼 것
 | 무엇 | 기대값 | 다르면 |
 |---|---|---|
-| `https://withshhh.com/api/health` | `build` 가 `v11-507cd0b900dd` · `ready` `false` · `ledgerBound` `false` · `providers` `[]` · `signupReady` `false` | 1분 뒤 한 번 더 재고, 그래도 다르면 되돌린다. ⛔ `ledgerBound` 가 `true` 면 바로 되돌린다 — 계정 문을 닫고 있는 것이 그 값이다 |
+| `https://withshhh.com/api/health` | `build` 가 `v11-507cd0b900dd` · `ready` `false` · `ledgerBound` `false` · `abuseReady` `true`(지금 운영과 같은 값) · `providers` `[]` · `signupReady` `false` | 1분 뒤 한 번 더 재고, 그래도 다르면 되돌린다. ⛔ `ledgerBound` 가 `true` 면 바로 되돌린다 — 계정 문을 닫고 있는 것이 그 값이다 |
 | `/api/ready`(열쇠 없이) | 503 · `diagnostics` `false` | 되돌린다 |
-| `/api/book` · `/api/friends`(세대 값을 실어서) | 503 | 되돌린다 |
+| `/api/book` · `/api/friends`(`X-Shh-Build` 에 새 세대 값을 실어서) | 503 | 되돌린다 |
+| `/api/login/kakao?b=<새 세대 값>` · `/api/login/naver?b=<새 세대 값>` | 503 「잠시 점검 중」 화면. 로그인 회사로 넘어가지 않는다(2027-01-01 의 운영과 가의 시험이 둘 다 이 답이다) | 되돌린다 — 302 면 로그인 문이 열린 것이다 |
 | `js/app.js` · `js/build.js` · `service-worker.js` · `index.html` · `css/style.css` | 올린 `dist` 와 바이트까지 같다 | 1분 뒤 다시, 그래도 다르면 되돌린다 |
 | 처음 온 브라우저로 10초 | 한 번만 열린다 | 되돌린다 |
 | 옛 판을 들고 있던 브라우저 | 한 번 다시 열리고 단어장이 남는다 | 되돌린다 |
