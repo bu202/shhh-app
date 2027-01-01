@@ -1259,8 +1259,8 @@ npx wrangler d1 execute shhh-ledger --remote --command \
    문제가 나면 `136420e9`(`c85e8ac`)로 되돌린다.
 
    **④ · ⑤ 의 기록 — 2027-01-01**(`62202af` → `8bc229f` · 배포 `a430aa04` · 사용자 승인 「올린다. 승인함.」): 사이에 늘어난 공사 파일이 없다. 한 날에 세 번 올렸다 — `97486c1`(`a81c029a`) → `e496d22`(`fef49606`) → `8bc229f`(`a430aa04` · `v11-3e290bd07141`).
-   첫 번째 판에서 처음 온 사람의 화면이 약 2.7초 뒤 저절로 다시 열려 누르던 것이 사라지는 결함을 찾아 고쳤다. ⑤ 의 칸은 전부 같다. 운영은 `v11-102692236214` 그대로다 — ⚠️ 같은 결함이 운영에도 있다.
-   **되돌리는 법**: 깨끗한 git worktree 를 `62202af`(배포 `a37ecce5`)에 맞추고 `npm run build` 뒤 ④ 의 명령을 다시 친다(장부는 손댈 것이 없다). ⚠️ `wrangler` 는 Node 22.12 이상이라야 돈다.
+   첫 번째 판에서 처음 온 사람의 화면이 약 2.7초 뒤 저절로 다시 열려 누르던 것이 사라지는 결함을 찾아 고쳤다. ⑤ 의 칸은 전부 같다. 운영은 `v11-102692236214` 그대로다 — ⚠️ 운영 주소에서도 같은 날 처음 온 화면이 3.4초 뒤 다시 열리는 것을 쟀다(운영은 아직 안 고쳤다).
+   **되돌리는 법**: `git worktree add --detach <새 폴더> 62202af`(배포 `a37ecce5` 의 코드) → 그 폴더에서 `npm ci` · `npm run build` → `npx wrangler pages deploy dist --project-name shhh-app --branch staging --commit-hash $(git rev-parse HEAD) --commit-dirty=false` → `/api/health` 의 `build` 가 `v11-55706fc53432` 인지 보고 ⑤ 의 칸을 다시 본다(장부는 손댈 것이 없다). ⚠️ `wrangler` 는 Node 22.12 이상이라야 돈다.
    ⚠️ 오프라인은 개발자 도구의 「끊기」로 재지 않는다 — 화면만 끊기고 서비스워커는 인터넷을 쓴다. 한 번 들른 뒤 브라우저를 끄고 `--host-resolver-rules="MAP * ~NOTFOUND"` 로 다시 켜서 잰다.
 
    ⚠️ 연습용 설정으로 올린 배포는 전부 이 주소로 화면을 돌려보낸다(`functions/_middleware.js`) — `cf-pages` 가지의 미리보기도 그렇다.
