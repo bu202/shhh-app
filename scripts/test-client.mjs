@@ -157,6 +157,7 @@ function loadClient({ store = {}, routes, loc = {} } = {}) {
     const onMyPageSub = () => {};
     const onSaveGuard = () => {};
     const setEntitlement = () => false;
+    const refreshStash = () => { HOOKS.stash = authToken(); };   // 담기 줄이 마지막으로 본 로그인 상태
     const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return ""; } };
     const bookItem = () => null, card = () => null, cardRow = () => null;
     const namedFingers = () => "", entryFrames = () => [], meaningOf = () => "";
@@ -256,6 +257,7 @@ await T("로그아웃 성공 — 정리하고 알린다", async () => {
   assert.equal(c.store["shh-via"], undefined, "로그아웃 성공인데 로그인 표시가 남았다");
   assert.equal(c.store["shh-name"], undefined, "로그아웃이 계정에 딸린 값을 안 지웠다");
   assert.ok(c.TOASTS.includes("로그아웃했어요"), "로그아웃 성공을 안 알린다");
+  assert.ok(!c.HOOKS.stash, "담기 줄이 아직 로그인한 줄 안다");
 });
 
 // ══ red 3~6 · 계정 삭제가 실패하면 지웠다고 말하지 않는다 ═══════════════
@@ -311,6 +313,7 @@ await T("친구 거절 401 — 세션 만료로 화면이 로그아웃된다", a
   await tick(12);
   c.segs[1].click();
   assert.equal(c.store["shh-via"], undefined, "401 인데 로그인 표시가 남았다");
+  assert.ok(!c.HOOKS.stash, "세션이 죽었는데 담기 줄이 아직 로그인한 줄 안다");
   assert.ok(allText(c.document.getElementById("friends")).includes("로그인하면"),
     "세션이 죽었는데 친구 목록을 계속 보여준다");
 });

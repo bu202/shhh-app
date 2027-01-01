@@ -491,7 +491,7 @@ if (typeof document !== "undefined") {
     box.appendChild(del);
   }
 
-  const renderAll = () => { renderMyPage(); renderSettings(); renderAccount(); };
+  const renderAll = () => { renderMyPage(); renderSettings(); renderAccount(); refreshStash(); };   // 담기 줄도 로그인 여부를 말한다
 
   // 세션이 죽은 걸 알게 된 순간(401) 화면을 되돌린다. 전에는 토큰만 지워서, 다른 기기에서
   // 로그아웃해도 이 기기는 계속 로그인한 것처럼 보였다 — 담기를 눌러야 안 되는 걸 알았다.
